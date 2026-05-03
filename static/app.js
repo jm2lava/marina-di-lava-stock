@@ -7110,7 +7110,9 @@ function openDcProductEditor(itemId) {
     .sort((a, b) => a.name.localeCompare(b.name))
     .map(p => `<option value="${p.id}" ${p.id === it.product_id ? "selected" : ""}>${esc(p.name)} (${esc(p.unit)})</option>`)
     .join("");
-  const cats = ["Bières","Vins Blancs","Vins Rosés","Vins Rouges","Champagnes","Anisés","Apéritifs","Rhums","Gins","Whiskies","Vodkas","Cachaça","Tequilas","Digestifs","Eaux","Sodas","Cocktails SA","Autres"];
+  const baseCats = ["Bières","Vins Blancs","Vins Rosés","Vins Rouges","Champagnes","Anisés","Apéritifs","Rhums","Gins","Whiskies","Vodkas","Cachaça","Tequilas","Digestifs","Eaux","Sodas","Jus de fruit","Cocktails SA","Autres"];
+  const realCats = (allProducts || []).map(p => p.category).filter(Boolean);
+  const cats = [...new Set([...baseCats, ...realCats])].sort((a, b) => a.localeCompare(b));
   const catOptions = cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
 
   openModal(`
