@@ -93,6 +93,27 @@ class CashpadMapping(Base):
     product = relationship("Product", back_populates="cashpad_mappings")
 
 
+class SupplierProductAlias(Base):
+    """Mémorise les libellés BL d'un fournisseur → produit du catalogue.
+
+    Quand le manager réassocie ou crée un produit depuis un BL, on enregistre
+    l'alias pour qu'aux livraisons suivantes du même fournisseur le même libellé
+    soit auto-relié au bon produit du catalogue.
+    """
+    __tablename__ = "supplier_product_alias"
+    id = Column(Integer, primary_key=True, index=True)
+    supplier_id = Column(Integer, ForeignKey("suppliers.id"), nullable=False, index=True)
+    alias_text = Column(String, nullable=False, index=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (UniqueConstraint("supplier_id", "alias_text", name="uq_supplier_alias"),)
+
+    supplier = relationship("Supplier")
+    product  = relationship("Product")
+
+
 class ImportLog(Base):
     __tablename__ = "imports_log"
     id = Column(Integer, primary_key=True, index=True)
