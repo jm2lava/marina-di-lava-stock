@@ -33,7 +33,9 @@ class Product(Base):
     is_estimated = Column(Boolean, default=False)
     barcode = Column(String, default="")
     archived = Column(Boolean, default=False)
-    vat_rate = Column(Float, default=0.20)   # 0.20 pour alcool, 0.10 pour softs/restauration
+    vat_rate = Column(Float, default=0.20)   # TVA vente SUR PLACE (Corse: 10% pour tout, 20% en métropole pour alcool)
+    purchase_vat_rate = Column(Float, default=0.20)        # TVA à l'achat (Corse: 0% vins corses, 2,10% non-alc, 20% alc)
+    sale_vat_rate_takeaway = Column(Float, default=0.20)   # TVA vente À EMPORTER (Corse: 2,10% non-alc, 20% alc)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
