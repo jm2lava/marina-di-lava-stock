@@ -4601,39 +4601,54 @@ def _parse_pgv_vv_pdf(content_bytes):
     return products_out, invoice_num
 
 
-def _parse_auchan_pdf_llm(content_bytes):
+def _parse_auchan_pdf_llm(content_bytes, media_type="application/pdf"):
     """Parse un BL/commande Auchan via Claude (LLM) — bien plus fiable que le parser
     déterministe face aux variations de mise en page Auchan.
 
-    Retourne (products_list, order_num) — ([], None) si pas un PDF Auchan ou si
-    la clé API n'est pas dispo.
+    Accepte soit un PDF (media_type="application/pdf"), soit une image
+    (media_type="image/jpeg", "image/png", "image/webp", "image/gif").
+
+    Retourne (products_list, order_num) — ([], None) si pas Auchan, si la clé
+    API est absente, ou si Claude échoue.
     """
     api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     if not api_key:
         return [], None
 
-    # Détection rapide : numéro de bon Auchan + texte "Auchan" dans le PDF
-    import pdfplumber as _pdfplumber
-    import io as _io
-    import re as _re
+    is_pdf = (media_type == "application/pdf")
     order_num = None
-    try:
-        with _pdfplumber.open(_io.BytesIO(content_bytes)) as pdf:
-            text = "\n".join((p.extract_text() or "") for p in pdf.pages[:2])
-        if "auchan" not in text.lower():
+
+    # Pour les PDF : détection rapide via texte extrait (évite un appel LLM inutile
+    # si le doc n'est manifestement pas Auchan). Pour les images : on laisse Claude
+    # décider et lui demande de retourner vide si ce n'est pas Auchan.
+    if is_pdf:
+        import pdfplumber as _pdfplumber
+        import io as _io
+        import re as _re
+        try:
+            with _pdfplumber.open(_io.BytesIO(content_bytes)) as pdf:
+                text = "\n".join((p.extract_text() or "") for p in pdf.pages[:2])
+            if "auchan" not in text.lower():
+                return [], None
+            m = _re.search(r'\b(224\d{10})\b', text)
+            if m:
+                order_num = m.group(1)
+        except Exception:
             return [], None
-        m = _re.search(r'\b(224\d{10})\b', text)
-        if m:
-            order_num = m.group(1)
-    except Exception:
-        return [], None
 
     import anthropic as _anthropic
     client = _anthropic.Anthropic(api_key=api_key)
 
+    not_auchan_clause = (
+        ""
+        if is_pdf
+        else "AVANT TOUT : si ce document N'EST PAS un BL/commande Auchan (logo Auchan absent, "
+             "format différent), réponds simplement {\"fournisseur\": \"\", \"produits\": []}.\n\n"
+    )
+
     prompt = f"""Tu analyses un bon de livraison ou de commande Auchan.
 
-Le format Auchan a TOUJOURS ces colonnes :
+{not_auchan_clause}Le format Auchan a TOUJOURS ces colonnes :
 - Libellé (nom du produit, parfois sur 2-3 lignes — NE JAMAIS fusionner avec la ligne suivante)
 - Quantité (nombre de packs/cartons/unités commandés)
 - Prix U. HT  ← UTILISE CETTE COLONNE pour prix_unitaire_ht
@@ -4666,12 +4681,18 @@ Réponds UNIQUEMENT en JSON valide, sans texte autour, sans markdown :
 
     try:
         b64 = base64.standard_b64encode(content_bytes).decode("utf-8")
+        content_block = (
+            {"type": "document",
+             "source": {"type": "base64", "media_type": "application/pdf", "data": b64}}
+            if is_pdf else
+            {"type": "image",
+             "source": {"type": "base64", "media_type": media_type, "data": b64}}
+        )
         message = client.messages.create(
             model="claude-sonnet-4-6",
             max_tokens=8192,
             messages=[{"role": "user", "content": [
-                {"type": "document",
-                 "source": {"type": "base64", "media_type": "application/pdf", "data": b64}},
+                content_block,
                 {"type": "text", "text": prompt},
             ]}],
         )
@@ -4918,7 +4939,21 @@ async def analyze_delivery(file: UploadFile = File(...)):
         except Exception:
             pass
 
-    # ── Pour les photos (ou si pdfplumber n'a rien extrait) : Claude ──
+    # ── Pour les photos : tente d'abord le parser Auchan-LLM (détection auto) ──
+    if not is_pdf:
+        ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else "jpg"
+        media_map_in = {"jpg": "image/jpeg", "jpeg": "image/jpeg",
+                        "png": "image/png", "webp": "image/webp",
+                        "gif": "image/gif", "heic": "image/jpeg"}
+        media_type_in = media_map_in.get(ext, "image/jpeg")
+        try:
+            products, _ = _parse_auchan_pdf_llm(content, media_type=media_type_in)
+            if products:
+                return {"products": products, "fournisseur": "Auchan"}
+        except Exception:
+            pass
+
+    # ── Photos non-Auchan ou PDF non reconnus : Claude générique avec règles renforcées ──
     api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(400, detail="Clé API Anthropic non configurée. Vérifiez le fichier .env")
@@ -4926,32 +4961,54 @@ async def analyze_delivery(file: UploadFile = File(...)):
     import anthropic as _anthropic
     client = _anthropic.Anthropic(api_key=api_key)
 
-    prompt_text = """Tu analyses une facture ou un bon de livraison fournisseur.
+    prompt_text = """Tu analyses une facture ou un bon de livraison fournisseur. Tu dois extraire chaque ligne produit avec PRÉCISION.
 
-TÂCHE 1 — Identifie le nom du fournisseur (ex : "Socobo", "PGV Distribution", "Auchan", "Esprit du Vin"…).
+TÂCHE 1 — Identifie le nom du fournisseur (ex : "Socobo", "PGV Distribution", "Auchan", "Esprit du Vin", "Métro"…).
 Si introuvable, laisse "fournisseur" vide.
 
-TÂCHE 2 — Extrait les produits livrés :
-- "nom" : nom complet du produit
-- "quantite" : total d'unités individuelles (si NxVol ou N colis de X unités → quantite = N×X)
-- "prix_unitaire_ht" : prix unitaire HT en euros (null si absent)
+TÂCHE 2 — Extrait les produits livrés. Pour chaque produit :
+- "nom" : libellé complet du produit (ex: "BOMBAY SAPPHIRE DRY GIN 40D70CL"). Conserve le volume final (1L, 70CL, etc.).
+- "quantite" : total d'unités INDIVIDUELLES (si N packs de X unités → quantite = N×X)
+- "prix_unitaire_ht" : prix unitaire HT en euros (null si absent). PAS le TTC.
 - "numero_facture" : numéro de facture/bon (même valeur pour toutes les lignes, "" si absent)
 
-COLONNES typiques (format Socobo/DSAC) : LIBELLE | COLIS | CONTENANT | COLS | PRIX UNIT HT | REMISE | NET HT | VOLUME EFFECTIF | ALCOOL PUR
-⚠️ VOLUME EFFECTIF et ALCOOL PUR = colonnes fiscales en LITRES — NE JAMAIS les utiliser comme quantités.
+🚨 RÈGLES STRICTES — À RESPECTER ABSOLUMENT :
 
-LIGNES À IGNORER : FRAIS DE REGIE, DECONSIGNE, CONSIGNE, FUT 30 EUROS.
-PROMO FOURN / GRATUIT : ajoute les COLIS au produit principal.
+1. PRIX = HT, JAMAIS TTC. Si tu vois deux colonnes "Prix HT" et "Prix TTC", utilise la HT.
+2. NE JAMAIS FUSIONNER deux lignes de produits différents. Chaque ligne du tableau = 1 entrée distincte.
+3. NE JAMAIS METTRE de chiffres parasites dans le nom (numéros de référence, codes-barres, indicateurs voisins).
+4. IGNORE les indicateurs de promo affichés sous le nom : "5€ RI", "15% RI", "DONT X€", "OFFERTE", "GRATUIT", "5%", etc.
+5. IGNORE les références internes / numéros à gauche du nom (ex: "000940993", "099112706").
+6. IGNORE les lignes de frais : "FRAIS DE REGIE", "DECONSIGNE", "CONSIGNE", "FUT 30 EUROS".
+7. PROMO FOURN / GRATUIT : ajoute les colis au produit principal.
 
-Réponds UNIQUEMENT en JSON valide :
+📦 PACKS (très important) :
+Si le libellé contient un motif "NxM", "NxMCL", "MxNCL", "MCLxN", "NXMCL" :
+- N est généralement le nombre d'unités par pack (canettes, bouteilles, etc.)
+- Calcule : quantite = qty_packs × N
+- Calcule : prix_unitaire_ht = prix_par_pack_HT / N
+Exemples :
+- "RED BULL REGULAR BTE 4X25CL", qty=6 packs, prix=4,43€ → quantite=24, prix=1,1075€
+- "COCA COLA 15X33CL", qty=16, prix=9,49€ → quantite=240, prix=0,633€
+- "PAGO ORANGE 12X20CL", qty=1, prix=12,97€ → quantite=12, prix=1,081€
+- "ZILIA EAU GAZEUSE 6X1L", qty=25, prix=4,05€ → quantite=150, prix=0,675€
+
+📋 COLONNES par fournisseur :
+- Socobo/DSAC : LIBELLE | COLIS | CONTENANT | COLS | PRIX UNIT HT | REMISE | NET HT | VOLUME EFFECTIF | ALCOOL PUR
+  ⚠️ VOLUME EFFECTIF et ALCOOL PUR = colonnes fiscales en LITRES — NE JAMAIS les utiliser comme quantité.
+- Auchan : Libellé | Quantité | Prix U. HT | Prix U. TTC | Remise | Taux TVA | Total HT | Total TTC
+  ⚠️ Pour Auchan : prix unitaire = "Prix U. HT", JAMAIS "Prix U. TTC".
+- PGV / Empreinte du Vin / Esprit du Vin : LIBELLE | QTE | PRIX UNIT HT | REMISE | NET HT
+
+Réponds UNIQUEMENT en JSON valide, sans markdown :
 {"fournisseur": "Socobo", "produits": [{"nom": "Pastis 51 1L", "quantite": 12, "prix_unitaire_ht": 16.84, "numero_facture": "100051"}]}"""
 
     try:
         if is_pdf:
             b64 = base64.standard_b64encode(content).decode("utf-8")
             message = client.messages.create(
-                model="claude-haiku-4-5-20251001",
-                max_tokens=4096,
+                model="claude-sonnet-4-6",
+                max_tokens=8192,
                 messages=[{"role": "user", "content": [
                     {"type": "document",
                      "source": {"type": "base64", "media_type": "application/pdf", "data": b64}},
@@ -4966,8 +5023,8 @@ Réponds UNIQUEMENT en JSON valide :
             media_type = media_map.get(ext, "image/jpeg")
             b64 = base64.standard_b64encode(content).decode("utf-8")
             message = client.messages.create(
-                model="claude-haiku-4-5-20251001",
-                max_tokens=4096,
+                model="claude-sonnet-4-6",
+                max_tokens=8192,
                 messages=[{"role": "user", "content": [
                     {"type": "image",
                      "source": {"type": "base64", "media_type": media_type, "data": b64}},
