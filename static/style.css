@@ -2145,6 +2145,48 @@ html[data-theme="dark"] .pred-card-factor { background: rgba(201,169,97,0.18); c
 }
 html[data-theme="dark"] .dc-applied-pill { background: rgba(22,163,74,0.2); color: #4ADE80; }
 
+/* Bouton ✏️ pour éditer le produit dans la table de validation BL */
+.dc-edit-prod-btn {
+  margin-left: 6px;
+  padding: 2px 6px;
+  font-size: 12px;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  vertical-align: middle;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.dc-edit-prod-btn:hover {
+  background: var(--surface-hover, rgba(0,0,0,0.04));
+  color: var(--text);
+  border-color: var(--text-muted);
+}
+
+/* Onglets de la modal d'édition produit */
+.dc-edit-tab {
+  background: transparent;
+  border: none;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.dc-edit-tab:hover { color: var(--text); }
+.dc-edit-tab-active {
+  color: var(--text);
+  border-bottom-color: var(--primary, #C9A84C);
+}
+.dc-edit-pane { padding-top: 4px; }
+@media (max-width: 640px) {
+  #dc-edit-pane-create > div[style*="grid-template-columns"] {
+    grid-template-columns: 1fr !important;
+  }
+}
+
 /* Panels repliables (historique + admin) dans le contrôle livraison */
 .dc-history-panel, .dc-admin-panel {
   background: var(--surface);
