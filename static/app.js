@@ -2843,12 +2843,31 @@ async function analyzeDelivery() {
   try {
     const res = await api("/api/import/livraison", { method: "POST", body: fd });
     window._deliveryProducts = res.products;
+    window._deliveryConsignes = res.consignes || [];
 
     // Auto-remplir le fournisseur si détecté par le parser
     if (res.fournisseur) {
       const supField = document.getElementById("delivery-sup");
       if (supField && !supField.value.trim()) supField.value = res.fournisseur;
     }
+
+    const consignesBlock = (res.consignes && res.consignes.length) ? `
+      <h4 style="margin-top:18px">🛢 Consignes détectées sur ce BL</h4>
+      <p style="font-size:12px;color:var(--text-muted);margin:0 0 8px">Elles seront créées automatiquement dans l'onglet Consignes lors de la validation. Décoche celles à exclure.</p>
+      <table style="width:100%;margin-bottom:12px">
+        <thead><tr><th></th><th>Contenant</th><th>Type</th><th>Qté</th><th>P.U. (€)</th><th>Total</th></tr></thead>
+        <tbody>
+          ${res.consignes.map((c, i) => `
+            <tr>
+              <td style="text-align:center"><input type="checkbox" id="dep-keep-${i}" checked/></td>
+              <td><input type="text" id="dep-label-${i}" value="${esc(c.container_label||'')}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:3px 6px"/></td>
+              <td>${c.is_return ? '<span style="color:#15803D;font-weight:700">↩ Reprise</span>' : '<span style="color:#991B1B;font-weight:700">🛢 Consigne</span>'}</td>
+              <td><input type="number" id="dep-qty-${i}" min="1" step="1" value="${c.quantity||1}" style="width:60px;border:1px solid var(--border);border-radius:4px;padding:3px 6px"/></td>
+              <td><input type="number" id="dep-pu-${i}" min="0" step="0.01" value="${c.unit_amount||0}" style="width:80px;border:1px solid var(--border);border-radius:4px;padding:3px 6px"/></td>
+              <td style="font-weight:700">€${((c.quantity||0)*(c.unit_amount||0)).toFixed(2)}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>` : "";
 
     let html = `<div class="import-preview">
       <h4>📋 Produits détectés — vérifiez avant de valider</h4>
@@ -2864,6 +2883,7 @@ async function analyzeDelivery() {
             </tr>`).join("")}
         </tbody>
       </table>
+      ${consignesBlock}
       <div class="form-row">
         <div class="form-group">
           <label>N° Facture (global si non détecté)</label>
@@ -2871,7 +2891,7 @@ async function analyzeDelivery() {
         </div>
       </div>
       <div style="display:flex;gap:8px;margin-top:4px">
-        <button class="btn btn-success" onclick="confirmDelivery(${res.products.length})">✅ Valider et mettre à jour le stock</button>
+        <button class="btn btn-success" onclick="confirmDelivery(${res.products.length}, ${(res.consignes||[]).length})">✅ Valider et mettre à jour le stock</button>
       </div>
     </div>`;
     resultEl.innerHTML = html;
@@ -2880,7 +2900,7 @@ async function analyzeDelivery() {
   }
 }
 
-async function confirmDelivery(count) {
+async function confirmDelivery(count, consignesCount = 0) {
   const products = [];
   for (let i = 0; i < count; i++) {
     products.push({
@@ -2888,6 +2908,19 @@ async function confirmDelivery(count) {
       quantite:        parseFloat(document.getElementById(`dp-qty-${i}`)?.value) || 0,
       prix_unitaire_ht:parseFloat(document.getElementById(`dp-prix-${i}`)?.value) || null,
       numero_facture:  document.getElementById(`dp-facture-${i}`)?.value || "",
+    });
+  }
+  // Consignes : reprend celles cochées et leurs valeurs ajustées
+  const consignes = [];
+  for (let i = 0; i < consignesCount; i++) {
+    const keep = document.getElementById(`dep-keep-${i}`)?.checked;
+    if (!keep) continue;
+    const orig = (window._deliveryConsignes || [])[i] || {};
+    consignes.push({
+      container_label: document.getElementById(`dep-label-${i}`)?.value || orig.container_label || "",
+      quantity:        parseInt(document.getElementById(`dep-qty-${i}`)?.value || "0", 10) || 0,
+      unit_amount:     parseFloat(document.getElementById(`dep-pu-${i}`)?.value || "0") || 0,
+      is_return:       !!orig.is_return,
     });
   }
   // Fallback unique si aucun numéro de facture saisi
@@ -2911,7 +2944,7 @@ async function confirmDelivery(count) {
     const res = await api("/api/import/livraison/confirm", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ products, numero_facture, fournisseur }),
+      body: JSON.stringify({ products, numero_facture, fournisseur, consignes }),
     });
     const isAvoir = res.is_avoir;
     const titre = isAvoir
@@ -2928,11 +2961,16 @@ async function confirmDelivery(count) {
       });
     }
     if (res.not_found?.length) html += `<div style="font-size:12px;color:var(--text-muted);margin-top:8px">⚠️ Non trouvés : ${res.not_found.map(esc).join(", ")}</div>`;
+    if (res.deposits_created?.length) {
+      const totalDep = res.deposits_created.reduce((s, c) => s + (c.quantity * c.unit_amount), 0);
+      html += `<div style="font-size:13px;color:#15803D;margin-top:10px;padding:8px;background:rgba(22,163,74,0.08);border-radius:6px">🛢 ${res.deposits_created.length} consigne(s) ajoutée(s) automatiquement (${totalDep.toFixed(2)} €). <a href="#" onclick="switchView('deposits');return false" style="text-decoration:underline">Voir l'onglet Consignes →</a></div>`;
+    }
     html += `</div>`;
     document.getElementById("delivery-result").innerHTML = html;
     errDiv.remove();
     allProducts = await api("/api/produits");
     updateAlertBadge();
+    if (typeof updateDepositsBadgeFromApi === "function") updateDepositsBadgeFromApi();
   } catch (e) {
     errDiv.innerHTML = `<div class="alert-card alert-high"><span class="alert-icon">❌</span><span class="alert-msg"><strong>Erreur :</strong> ${esc(e.message)}</span></div>`;
   }

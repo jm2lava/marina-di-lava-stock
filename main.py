@@ -4845,6 +4845,85 @@ def _parse_pgv_vv_pdf(content_bytes):
     return products_out, invoice_num
 
 
+def _extract_consignes_llm(content_bytes, media_type="application/pdf"):
+    """Demande à Claude de lister les CONSIGNES (futs, bouteilles CO2, caisses)
+    présentes sur un BL/facture, peu importe le fournisseur. Retourne une liste
+    de dicts ou [] si rien trouvé / erreur.
+
+    Format retourné : [{"container_label": str, "quantity": int, "unit_amount": float, "is_return": bool}]
+    is_return = True quand c'est une DECONSIGNE (le livreur a repris des contenants
+    déjà consignés auparavant).
+    """
+    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if not api_key:
+        return []
+    import anthropic as _anthropic
+    try:
+        client = _anthropic.Anthropic(api_key=api_key)
+    except Exception:
+        return []
+
+    is_pdf = (media_type == "application/pdf")
+    prompt = """Tu analyses un bon de livraison fournisseur et tu dois extraire UNIQUEMENT les CONSIGNES (et déconsignes), pas les produits vendus.
+
+Une CONSIGNE est un montant facturé en garantie pour un contenant qui sera rendu (futs de bière, bouteilles CO2, caisses, palettes…). Sur le BL, ça apparaît typiquement dans une colonne "CONSIGNE" / "CONSIGN./DECONSIGN." avec un montant unitaire (P.U.) et un montant total.
+
+Une DECONSIGNE est l'inverse : le fournisseur reprend des contenants déjà consignés et te crédite. Le montant est en NÉGATIF ou apparaît dans une ligne "DECONSIGNE".
+
+RÈGLES :
+- Ne renvoie QUE les lignes de consigne/déconsigne, jamais les produits.
+- container_label : décris ce qui est consigné (ex: "Fût Pietra Ambre 20L", "Bouteille CO2 10kg", "Caisse 12 bouteilles").
+  Si le BL ne précise pas le contenant, déduis-le du produit associé (ex: produit "FUT PIETRA AMBRE 20L" + colonne consigne 30€ → "Fût Pietra Ambre 20L").
+- quantity : nombre de contenants consignés (positif). Pour une déconsigne, mets aussi un nombre positif et is_return=true.
+- unit_amount : montant unitaire en euros (positif).
+- is_return : false pour une consigne (montant débité), true pour une déconsigne (crédit / reprise).
+
+Si le BL ne mentionne aucune consigne, renvoie {"consignes":[]}.
+
+Réponds UNIQUEMENT en JSON :
+{"consignes": [{"container_label":"Fût Pietra Ambre 20L","quantity":5,"unit_amount":30.00,"is_return":false}]}"""
+
+    try:
+        b64 = base64.standard_b64encode(content_bytes).decode("utf-8")
+        content_block = (
+            {"type":"document","source":{"type":"base64","media_type":"application/pdf","data":b64}}
+            if is_pdf else
+            {"type":"image","source":{"type":"base64","media_type":media_type,"data":b64}}
+        )
+        message = client.messages.create(
+            model="claude-sonnet-4-6",
+            max_tokens=2048,
+            messages=[{"role":"user","content":[content_block, {"type":"text","text":prompt}]}],
+        )
+    except Exception:
+        return []
+
+    raw = (message.content[0].text or "").strip()
+    obj_start = raw.find("{")
+    obj_end = raw.rfind("}") + 1
+    if obj_start == -1 or obj_end <= obj_start:
+        return []
+    try:
+        parsed = json.loads(raw[obj_start:obj_end])
+    except json.JSONDecodeError:
+        return []
+    out = parsed.get("consignes") or []
+    # Normalisation
+    norm = []
+    for c in out:
+        try:
+            label = str(c.get("container_label", "")).strip()
+            qty   = int(c.get("quantity", 0) or 0)
+            amt   = float(c.get("unit_amount", 0) or 0)
+            ret   = bool(c.get("is_return", False))
+            if label and qty > 0 and amt > 0:
+                norm.append({"container_label": label, "quantity": qty,
+                             "unit_amount": amt, "is_return": ret})
+        except (TypeError, ValueError):
+            continue
+    return norm
+
+
 def _parse_auchan_pdf_llm(content_bytes, media_type="application/pdf"):
     """Parse un BL/commande Auchan via Claude (LLM) — bien plus fiable que le parser
     déterministe face aux variations de mise en page Auchan.
@@ -5210,7 +5289,18 @@ Réponds UNIQUEMENT en JSON valide :
         raise HTTPException(400, detail="Le document n'a pas pu être analysé correctement.")
     products = parsed.get("produits") or parsed.get("products") or []
     fournisseur = parsed.get("fournisseur", "")
-    return {"products": products, "fournisseur": fournisseur}
+    # Extraction des consignes : pour le multi-image, on tente sur la dernière page
+    # (les consignes apparaissent typiquement en bas d'un BL).
+    consignes = []
+    try:
+        if items:
+            last = items[-1]
+            ext = (last["filename"].rsplit(".", 1)[-1].lower() if "." in last["filename"] else "jpg")
+            mt = {"jpg":"image/jpeg","jpeg":"image/jpeg","png":"image/png","webp":"image/webp","gif":"image/gif","heic":"image/jpeg"}.get(ext, "image/jpeg")
+            consignes = _extract_consignes_llm(last["content"], media_type=mt)
+    except Exception:
+        consignes = []
+    return {"products": products, "fournisseur": fournisseur, "consignes": consignes}
 
 
 @app.post("/api/import/livraison")
@@ -5254,13 +5344,24 @@ async def analyze_delivery(
     content = only["content"]
     is_pdf = only["is_pdf"]
 
+    # Helper : ajoute la liste des consignes au résultat (extraction LLM dédiée)
+    ext_for_consignes = (file.filename.rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else "jpg")
+    media_map_consignes = {"jpg":"image/jpeg","jpeg":"image/jpeg","png":"image/png","webp":"image/webp","gif":"image/gif","heic":"image/jpeg","pdf":"application/pdf"}
+    media_type_consignes = "application/pdf" if is_pdf else media_map_consignes.get(ext_for_consignes, "image/jpeg")
+    def _with_consignes(d):
+        try:
+            d["consignes"] = _extract_consignes_llm(content, media_type=media_type_consignes)
+        except Exception:
+            d["consignes"] = []
+        return d
+
     # ── Pour les PDF : parsers déterministes (pdfplumber) ──
     if is_pdf:
         # 1. Essayer SOCOBO (factures avec caractères doublés)
         try:
             products, invoice_num = _parse_socobo_pdf(content)
             if products:
-                return {"products": products, "fournisseur": "Socobo"}
+                return _with_consignes({"products": products, "fournisseur": "Socobo"})
         except Exception:
             pass
 
@@ -5268,7 +5369,7 @@ async def analyze_delivery(
         try:
             products, invoice_num = _parse_pgv_vv_pdf(content)
             if products:
-                return {"products": products, "fournisseur": "PGV Distribution"}
+                return _with_consignes({"products": products, "fournisseur": "PGV Distribution"})
         except Exception:
             pass
 
@@ -5276,7 +5377,7 @@ async def analyze_delivery(
         try:
             products, invoice_num = _parse_esprit_du_vin_pdf(content)
             if products:
-                return {"products": products, "fournisseur": "Esprit du Vin"}
+                return _with_consignes({"products": products, "fournisseur": "Esprit du Vin"})
         except Exception:
             pass
 
@@ -5285,13 +5386,13 @@ async def analyze_delivery(
         try:
             products, order_num = _parse_auchan_pdf_llm(content)
             if products:
-                return {"products": products, "fournisseur": "Auchan"}
+                return _with_consignes({"products": products, "fournisseur": "Auchan"})
         except Exception:
             pass
         try:
             products, order_num = _parse_auchan_pdf(content)
             if products:
-                return {"products": products, "fournisseur": "Auchan"}
+                return _with_consignes({"products": products, "fournisseur": "Auchan"})
         except Exception:
             pass
 
@@ -5305,7 +5406,7 @@ async def analyze_delivery(
         try:
             products, _ = _parse_auchan_pdf_llm(content, media_type=media_type_in)
             if products:
-                return {"products": products, "fournisseur": "Auchan"}
+                return _with_consignes({"products": products, "fournisseur": "Auchan"})
         except Exception:
             pass
 
@@ -5421,13 +5522,14 @@ Réponds UNIQUEMENT en JSON valide, sans markdown :
         except json.JSONDecodeError:
             raise HTTPException(400, detail="Le document n'a pas pu être analysé correctement.")
 
-    return {"products": products, "fournisseur": fournisseur_ia}
+    return _with_consignes({"products": products, "fournisseur": fournisseur_ia})
 
 
 class DeliveryConfirmIn(BaseModel):
     products: list
     numero_facture: str
     fournisseur: str = ""
+    consignes: Optional[List[dict]] = None  # [{container_label, quantity, unit_amount, is_return}]
 
 
 def _normalize_tokens(s: str) -> set:
@@ -5709,12 +5811,40 @@ def _confirm_delivery_inner(body: DeliveryConfirmIn, db: Session):
                 "not_found": not_found,
             }
         )
+    # Création automatique des consignes détectées sur le BL
+    deposits_created = []
+    if body.consignes and supplier_obj:
+        for c in body.consignes:
+            try:
+                label = (c.get("container_label") or "").strip()
+                qty   = int(c.get("quantity") or 0)
+                amt   = float(c.get("unit_amount") or 0)
+                is_ret = bool(c.get("is_return", False))
+            except (TypeError, ValueError):
+                continue
+            if not label or qty <= 0 or amt <= 0:
+                continue
+            d = Deposit(
+                supplier_id=supplier_obj.id,
+                container_label=label,
+                quantity=qty,
+                unit_amount=amt,
+                returned_quantity=qty if is_ret else 0,
+                returned_at=(datetime.utcnow() if is_ret else None),
+                notes=f"Auto depuis BL n°{body.numero_facture}",
+            )
+            db.add(d)
+            deposits_created.append({
+                "container_label": label, "quantity": qty,
+                "unit_amount": amt, "is_return": is_ret,
+            })
+
     try:
         db.commit()
     except Exception as e:
         db.rollback()
         raise HTTPException(500, detail=f"Erreur base de données : {str(e)}")
-    return {"ok": True, "updated": updated, "not_found": not_found, "is_avoir": is_avoir}
+    return {"ok": True, "updated": updated, "not_found": not_found, "is_avoir": is_avoir, "deposits_created": deposits_created}
 
 
 def _parse_import_details(raw_json: str):
