@@ -4601,6 +4601,100 @@ def _parse_pgv_vv_pdf(content_bytes):
     return products_out, invoice_num
 
 
+def _parse_auchan_pdf_llm(content_bytes):
+    """Parse un BL/commande Auchan via Claude (LLM) — bien plus fiable que le parser
+    déterministe face aux variations de mise en page Auchan.
+
+    Retourne (products_list, order_num) — ([], None) si pas un PDF Auchan ou si
+    la clé API n'est pas dispo.
+    """
+    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if not api_key:
+        return [], None
+
+    # Détection rapide : numéro de bon Auchan + texte "Auchan" dans le PDF
+    import pdfplumber as _pdfplumber
+    import io as _io
+    import re as _re
+    order_num = None
+    try:
+        with _pdfplumber.open(_io.BytesIO(content_bytes)) as pdf:
+            text = "\n".join((p.extract_text() or "") for p in pdf.pages[:2])
+        if "auchan" not in text.lower():
+            return [], None
+        m = _re.search(r'\b(224\d{10})\b', text)
+        if m:
+            order_num = m.group(1)
+    except Exception:
+        return [], None
+
+    import anthropic as _anthropic
+    client = _anthropic.Anthropic(api_key=api_key)
+
+    prompt = f"""Tu analyses un bon de livraison ou de commande Auchan.
+
+Le format Auchan a TOUJOURS ces colonnes :
+- Libellé (nom du produit, parfois sur 2-3 lignes — NE JAMAIS fusionner avec la ligne suivante)
+- Quantité (nombre de packs/cartons/unités commandés)
+- Prix U. HT  ← UTILISE CETTE COLONNE pour prix_unitaire_ht
+- Prix U. TTC  ← IGNORE
+- Remise, Taux TVA, Total HT, Total TTC  ← IGNORE pour le prix unitaire
+
+RÈGLES CRITIQUES :
+1. Chaque produit a un code-barres + un numéro à gauche (ex: 000940993, 099112706). NE LE METS PAS dans le nom.
+2. Ignore complètement les indicateurs de promo affichés sous le nom : "5€ RI", "15% RI", "DONT X€", "OFFERTE", "GRATUIT", "5%", etc.
+3. Le nom est l'intégralité du libellé du produit (ex: "BOMBAY SAPPHIRE DRY GIN 40D70CL"). Ne mets PAS de chiffres parasites issus des colonnes voisines.
+4. Pour les produits vendus en pack (ex: "RED BULL REGULAR BTE 4X25CL", quantité = 6 packs), tu DOIS calculer :
+   - quantite = nombre_packs × unités_par_pack (ex: 6 packs × 4 canettes = 24 canettes)
+   - prix_unitaire_ht = Prix U. HT divisé par unités_par_pack (ex: 4,43 / 4 = 1,1075)
+   Détecte le pack via les motifs "NxM", "NxMCL", "MxNCL", "MCLxN", "NXMCL" dans le libellé.
+   Exemples :
+     - "ZILIA EAU GAZEUSE 6X1L"     → pack de 6 bouteilles
+     - "PAGO ORANGE 12X20CL"         → pack de 12 mini-bouteilles
+     - "PAGO TOMATE PUR JUS 20CLX12" → pack de 12 mini-bouteilles (idem)
+     - "RED BULL REGULAR BTE 4X25CL" → pack de 4 canettes
+     - "COCA COLA 15X33CL"           → pack de 15 canettes
+5. Pour les produits SANS pack (suffixes "75CL", "1L", "70CL", "5L", "230G", "500G"…), garde la quantité telle quelle et le prix HT tel quel.
+6. JAMAIS fusionner deux lignes de produits différents. Chaque ligne du tableau = 1 entrée distincte dans la sortie.
+7. Conserve l'intégralité du libellé du produit, y compris le volume final ("1L", "70CL", "75CL") s'il fait partie du nom imprimé sur le BL.
+8. Si une ligne représente un frais (DECONSIGNE, FRAIS, …) ou n'a pas de quantité numérique : IGNORE-LA.
+
+Numéro de bon Auchan détecté : {order_num or "(non détecté)"}
+
+Réponds UNIQUEMENT en JSON valide, sans texte autour, sans markdown :
+{{"fournisseur": "Auchan", "produits": [{{"nom": "...", "quantite": N, "prix_unitaire_ht": X.XX, "numero_facture": "{order_num or ''}"}}]}}"""
+
+    try:
+        b64 = base64.standard_b64encode(content_bytes).decode("utf-8")
+        message = client.messages.create(
+            model="claude-sonnet-4-6",
+            max_tokens=8192,
+            messages=[{"role": "user", "content": [
+                {"type": "document",
+                 "source": {"type": "base64", "media_type": "application/pdf", "data": b64}},
+                {"type": "text", "text": prompt},
+            ]}],
+        )
+    except Exception:
+        return [], None
+
+    raw = (message.content[0].text or "").strip()
+    obj_start = raw.find("{")
+    obj_end = raw.rfind("}") + 1
+    if obj_start == -1 or obj_end <= obj_start:
+        return [], None
+    try:
+        parsed = json.loads(raw[obj_start:obj_end])
+    except json.JSONDecodeError:
+        return [], None
+    products = parsed.get("produits") or parsed.get("products") or []
+    # Normalise : injecte numero_facture si manquant
+    for p in products:
+        if not p.get("numero_facture") and order_num:
+            p["numero_facture"] = order_num
+    return products, order_num
+
+
 def _parse_auchan_pdf(content_bytes):
     """
     Parse une commande Auchan (email Gmail exporté en PDF).
@@ -4809,7 +4903,14 @@ async def analyze_delivery(file: UploadFile = File(...)):
         except Exception:
             pass
 
-        # 4. Essayer Auchan (commandes Gmail/Auchan)
+        # 4. Essayer Auchan — d'abord via Claude (LLM, robuste face aux changements de format),
+        #    puis fallback sur le parser déterministe si la clé API est absente / l'IA échoue.
+        try:
+            products, order_num = _parse_auchan_pdf_llm(content)
+            if products:
+                return {"products": products, "fournisseur": "Auchan"}
+        except Exception:
+            pass
         try:
             products, order_num = _parse_auchan_pdf(content)
             if products:
