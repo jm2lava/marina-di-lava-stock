@@ -38,7 +38,7 @@ from models import (
     CashpadMapping, ImportLog, StockHistory, InventorySession, ProductSupplier,
     SupplierOrder, SupplierOrderItem, Event, EventRequirement, ManualLoss, AppSetting, ServiceAlert,
     Staff, StockSnapshot, DeliveryCheck, DeliveryCheckItem, PriceHistory,
-    OrderTemplate, OrderTemplateItem, DbBackup, SupplierProductAlias
+    OrderTemplate, OrderTemplateItem, DbBackup, SupplierProductAlias, Deposit
 )
 
 Base.metadata.create_all(bind=engine)
@@ -2858,6 +2858,218 @@ def delete_supplier_alias(aid: int, db: Session = Depends(get_db)):
     if not a:
         raise HTTPException(404)
     db.delete(a)
+    db.commit()
+    return {"ok": True}
+
+
+# ── Consignes (futs, bouteilles CO2…) ──────────────────────────────────────
+
+def _deposit_dict(d, db):
+    sup = db.query(Supplier).get(d.supplier_id) if d.supplier_id else None
+    remaining = max(0, (d.quantity or 0) - (d.returned_quantity or 0))
+    return {
+        "id": d.id,
+        "supplier_id": d.supplier_id,
+        "supplier_name": sup.name if sup else "?",
+        "delivery_check_id": d.delivery_check_id,
+        "container_label": d.container_label,
+        "quantity": d.quantity,
+        "returned_quantity": d.returned_quantity,
+        "remaining_quantity": remaining,
+        "unit_amount": d.unit_amount,
+        "total_amount": round((d.quantity or 0) * (d.unit_amount or 0), 2),
+        "outstanding_amount": round(remaining * (d.unit_amount or 0), 2),
+        "status": ("returned" if remaining == 0 and d.quantity > 0
+                   else ("partial" if d.returned_quantity > 0 else "active")),
+        "has_return_proof": bool(d.return_proof),
+        "return_proof_type": d.return_proof_type or "",
+        "notes": d.notes or "",
+        "created_at": d.created_at.isoformat() if d.created_at else None,
+        "returned_at": d.returned_at.isoformat() if d.returned_at else None,
+    }
+
+
+@app.get("/api/deposits")
+def list_deposits(status: Optional[str] = None,
+                  supplier_id: Optional[int] = None,
+                  db: Session = Depends(get_db)):
+    """status = 'active' (en cours) | 'returned' | 'all' (défaut: 'active')."""
+    q = db.query(Deposit).order_by(Deposit.created_at.desc())
+    if supplier_id:
+        q = q.filter(Deposit.supplier_id == supplier_id)
+    rows = [_deposit_dict(d, db) for d in q.all()]
+    if status == "active":
+        rows = [r for r in rows if r["status"] != "returned"]
+    elif status == "returned":
+        rows = [r for r in rows if r["status"] == "returned"]
+    return rows
+
+
+@app.get("/api/deposits/summary")
+def deposit_summary(db: Session = Depends(get_db)):
+    rows = db.query(Deposit).all()
+    active = []
+    total_outstanding = 0.0
+    total_units = 0
+    by_supplier = {}
+    for d in rows:
+        rem = max(0, (d.quantity or 0) - (d.returned_quantity or 0))
+        if rem == 0:
+            continue
+        amt = rem * (d.unit_amount or 0)
+        total_outstanding += amt
+        total_units += rem
+        sup = db.query(Supplier).get(d.supplier_id) if d.supplier_id else None
+        sup_name = sup.name if sup else "?"
+        by_supplier.setdefault(sup_name, {"count": 0, "amount": 0.0, "supplier_id": d.supplier_id})
+        by_supplier[sup_name]["count"] += rem
+        by_supplier[sup_name]["amount"] += amt
+        active.append(d)
+    oldest_iso = None
+    if active:
+        oldest = min(active, key=lambda d: d.created_at or datetime.utcnow())
+        oldest_iso = oldest.created_at.isoformat() if oldest.created_at else None
+    return {
+        "total_outstanding": round(total_outstanding, 2),
+        "total_units": total_units,
+        "active_count": len(active),
+        "oldest_at": oldest_iso,
+        "by_supplier": [{"supplier_name": k, **v} for k, v in sorted(by_supplier.items())],
+    }
+
+
+class DepositIn(BaseModel):
+    supplier_id: int
+    delivery_check_id: Optional[int] = None
+    container_label: str
+    quantity: int = 1
+    unit_amount: float = 0
+    notes: Optional[str] = ""
+
+
+@app.post("/api/deposits")
+def create_deposit(body: DepositIn, db: Session = Depends(get_db)):
+    if not db.query(Supplier).get(body.supplier_id):
+        raise HTTPException(404, "Fournisseur introuvable")
+    if not (body.container_label or "").strip():
+        raise HTTPException(400, "Libellé du contenant obligatoire")
+    if body.quantity <= 0:
+        raise HTTPException(400, "La quantité doit être > 0")
+    d = Deposit(
+        supplier_id=body.supplier_id,
+        delivery_check_id=body.delivery_check_id,
+        container_label=body.container_label.strip(),
+        quantity=int(body.quantity),
+        unit_amount=float(body.unit_amount or 0),
+        notes=(body.notes or "").strip(),
+    )
+    db.add(d)
+    db.commit()
+    db.refresh(d)
+    return _deposit_dict(d, db)
+
+
+class DepositPatchIn(BaseModel):
+    container_label: Optional[str] = None
+    quantity: Optional[int] = None
+    unit_amount: Optional[float] = None
+    notes: Optional[str] = None
+
+
+@app.put("/api/deposits/{did}")
+def update_deposit(did: int, body: DepositPatchIn, db: Session = Depends(get_db)):
+    d = db.query(Deposit).get(did)
+    if not d:
+        raise HTTPException(404)
+    if body.container_label is not None:
+        d.container_label = body.container_label.strip()
+    if body.quantity is not None:
+        if body.quantity < d.returned_quantity:
+            raise HTTPException(400, "La quantité totale ne peut pas être inférieure aux contenants déjà rendus.")
+        d.quantity = int(body.quantity)
+    if body.unit_amount is not None:
+        d.unit_amount = float(body.unit_amount)
+    if body.notes is not None:
+        d.notes = body.notes.strip()
+    db.commit()
+    return _deposit_dict(d, db)
+
+
+class DepositReturnIn(BaseModel):
+    returned_quantity: int  # quantité à AJOUTER aux retournés (pas le total)
+    returned_at: Optional[str] = None  # ISO date, par défaut maintenant
+
+
+@app.post("/api/deposits/{did}/return")
+def record_deposit_return(did: int, body: DepositReturnIn, db: Session = Depends(get_db)):
+    d = db.query(Deposit).get(did)
+    if not d:
+        raise HTTPException(404)
+    if body.returned_quantity <= 0:
+        raise HTTPException(400, "Quantité retournée doit être > 0")
+    new_returned = (d.returned_quantity or 0) + int(body.returned_quantity)
+    if new_returned > d.quantity:
+        raise HTTPException(400, f"Trop : il reste seulement {d.quantity - (d.returned_quantity or 0)} contenants à retourner.")
+    d.returned_quantity = new_returned
+    if body.returned_at:
+        try:
+            d.returned_at = datetime.fromisoformat(body.returned_at.replace("Z", "+00:00"))
+        except ValueError:
+            d.returned_at = datetime.utcnow()
+    else:
+        d.returned_at = datetime.utcnow()
+    db.commit()
+    return _deposit_dict(d, db)
+
+
+@app.delete("/api/deposits/{did}")
+def delete_deposit(did: int, db: Session = Depends(get_db)):
+    d = db.query(Deposit).get(did)
+    if not d:
+        raise HTTPException(404)
+    db.delete(d)
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/deposits/{did}/return-photo")
+async def upload_deposit_return_photo(did: int, file: UploadFile = File(...), db: Session = Depends(get_db)):
+    """Attache la photo / PDF du reçu de déconsigne."""
+    d = db.query(Deposit).get(did)
+    if not d:
+        raise HTTPException(404)
+    content = await file.read()
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(400, "Fichier trop gros (max 5 MB).")
+    ext_map = {"jpg":"image/jpeg","jpeg":"image/jpeg","png":"image/png","webp":"image/webp",
+               "heic":"image/jpeg","gif":"image/gif","pdf":"application/pdf"}
+    fname = (file.filename or "").lower()
+    ext = fname.rsplit(".", 1)[-1] if "." in fname else "jpg"
+    media_type = file.content_type or ext_map.get(ext, "image/jpeg")
+    content, media_type = _apply_exif_orientation(content, media_type)
+    d.return_proof = base64.standard_b64encode(content).decode("utf-8")
+    d.return_proof_type = media_type
+    db.commit()
+    return {"ok": True, "has_return_proof": True, "return_proof_type": media_type}
+
+
+@app.get("/api/deposits/{did}/return-photo")
+def get_deposit_return_photo(did: int, db: Session = Depends(get_db)):
+    from fastapi.responses import Response
+    d = db.query(Deposit).get(did)
+    if not d or not d.return_proof:
+        raise HTTPException(404)
+    raw = base64.standard_b64decode(d.return_proof)
+    return Response(content=raw, media_type=d.return_proof_type or "image/jpeg")
+
+
+@app.delete("/api/deposits/{did}/return-photo")
+def delete_deposit_return_photo(did: int, db: Session = Depends(get_db)):
+    d = db.query(Deposit).get(did)
+    if not d:
+        raise HTTPException(404)
+    d.return_proof = ""
+    d.return_proof_type = ""
     db.commit()
     return {"ok": True}
 
