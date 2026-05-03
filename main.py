@@ -38,7 +38,7 @@ from models import (
     CashpadMapping, ImportLog, StockHistory, InventorySession, ProductSupplier,
     SupplierOrder, SupplierOrderItem, Event, EventRequirement, ManualLoss, AppSetting, ServiceAlert,
     Staff, StockSnapshot, DeliveryCheck, DeliveryCheckItem, PriceHistory,
-    OrderTemplate, OrderTemplateItem, DbBackup
+    OrderTemplate, OrderTemplateItem, DbBackup, SupplierProductAlias
 )
 
 Base.metadata.create_all(bind=engine)
@@ -2367,6 +2367,48 @@ def get_delivery_check(cid: int, role: str = "manager", db: Session = Depends(ge
     return _delivery_check_dict(c, for_role=role)
 
 
+def _normalize_alias(text: str) -> str:
+    """Normalise un libellé BL pour matcher les alias (insensible à la casse, espaces compactés)."""
+    return " ".join((text or "").upper().split())
+
+
+def _resolve_alias(db: Session, supplier_id: Optional[int], product_name: str) -> Optional[int]:
+    """Cherche un produit lié à ce libellé pour ce fournisseur. Retourne product_id ou None."""
+    if not supplier_id or not product_name:
+        return None
+    norm = _normalize_alias(product_name)
+    if not norm:
+        return None
+    a = db.query(SupplierProductAlias).filter(
+        SupplierProductAlias.supplier_id == supplier_id,
+        SupplierProductAlias.alias_text == norm,
+    ).first()
+    return a.product_id if a else None
+
+
+def _remember_alias(db: Session, supplier_id: Optional[int], alias_text: str, product_id: Optional[int]):
+    """Enregistre (ou met à jour) le mapping libellé BL → produit pour ce fournisseur."""
+    if not supplier_id or not product_id or not alias_text:
+        return
+    norm = _normalize_alias(alias_text)
+    if not norm:
+        return
+    existing = db.query(SupplierProductAlias).filter(
+        SupplierProductAlias.supplier_id == supplier_id,
+        SupplierProductAlias.alias_text == norm,
+    ).first()
+    if existing:
+        if existing.product_id != product_id:
+            existing.product_id = product_id
+            existing.updated_at = datetime.utcnow()
+    else:
+        db.add(SupplierProductAlias(
+            supplier_id=supplier_id,
+            alias_text=norm,
+            product_id=product_id,
+        ))
+
+
 @app.post("/api/delivery-checks")
 def create_delivery_check(body: DeliveryCheckCreateIn, db: Session = Depends(get_db)):
     """
@@ -2391,19 +2433,23 @@ def create_delivery_check(body: DeliveryCheckCreateIn, db: Session = Depends(get
         order = db.query(SupplierOrder).get(body.order_id)
         if order:
             for it in order.items:
+                pid = it.product_id or _resolve_alias(db, c.supplier_id, it.product_name)
                 db.add(DeliveryCheckItem(
                     check_id=c.id,
-                    product_id=it.product_id,
+                    product_id=pid,
                     product_name=it.product_name,
                     qty_expected=it.qty_ordered,
                 ))
     elif body.items:
         for it in body.items:
-            p = db.query(Product).get(it.get("product_id")) if it.get("product_id") else None
+            raw_pid = it.get("product_id")
+            raw_name = it.get("product_name") or ""
+            pid = raw_pid or _resolve_alias(db, c.supplier_id, raw_name)
+            p = db.query(Product).get(pid) if pid else None
             db.add(DeliveryCheckItem(
                 check_id=c.id,
-                product_id=it.get("product_id"),
-                product_name=it.get("product_name") or (p.name if p else ""),
+                product_id=pid,
+                product_name=raw_name or (p.name if p else ""),
                 qty_expected=float(it.get("qty_expected") or 0),
             ))
     db.commit()
@@ -2652,10 +2698,11 @@ def add_delivery_check_item(cid: int, body: AddDcItemIn, db: Session = Depends(g
         raise HTTPException(404)
     if c.status == "validated":
         raise HTTPException(400, "Contrôle déjà validé, impossible de modifier.")
-    p = db.query(Product).get(body.product_id) if body.product_id else None
+    pid = body.product_id or _resolve_alias(db, c.supplier_id, body.product_name)
+    p = db.query(Product).get(pid) if pid else None
     it = DeliveryCheckItem(
         check_id=c.id,
-        product_id=body.product_id,
+        product_id=pid,
         product_name=body.product_name or (p.name if p else ""),
         qty_expected=float(body.qty_expected or 0),
     )
@@ -2704,12 +2751,85 @@ def patch_delivery_check_item(cid: int, iid: int, body: PatchDcItemIn, db: Sessi
         p = db.query(Product).get(body.product_id)
         if not p:
             raise HTTPException(404, detail="Produit cible introuvable.")
+        # Mémorise le libellé BL actuel → produit cible pour ce fournisseur (auto-link futurs BL)
+        original_label = it.product_name
+        _remember_alias(db, c.supplier_id, original_label, p.id)
         it.product_id = p.id
         it.product_name = body.product_name or p.name
     elif body.product_name is not None:
         it.product_name = body.product_name
     db.commit()
     return _delivery_check_dict(c, for_role="manager")
+
+
+# ── Alias libellés BL fournisseur ──────────────────────────────────────────
+
+@app.get("/api/supplier-aliases")
+def list_supplier_aliases(supplier_id: Optional[int] = None, db: Session = Depends(get_db)):
+    """Liste tous les alias (libellé BL → produit) pour gestion admin."""
+    q = db.query(SupplierProductAlias)
+    if supplier_id:
+        q = q.filter(SupplierProductAlias.supplier_id == supplier_id)
+    out = []
+    for a in q.all():
+        sup  = db.query(Supplier).get(a.supplier_id)
+        prod = db.query(Product).get(a.product_id)
+        out.append({
+            "id":             a.id,
+            "supplier_id":    a.supplier_id,
+            "supplier_name":  sup.name if sup else "?",
+            "alias_text":     a.alias_text,
+            "product_id":     a.product_id,
+            "product_name":   prod.name if prod else "?",
+            "updated_at":     a.updated_at.isoformat() if a.updated_at else None,
+        })
+    out.sort(key=lambda x: (x["supplier_name"], x["alias_text"]))
+    return out
+
+
+class SupplierAliasIn(BaseModel):
+    supplier_id: int
+    alias_text: str
+    product_id: int
+
+
+@app.post("/api/supplier-aliases")
+def create_supplier_alias(body: SupplierAliasIn, db: Session = Depends(get_db)):
+    if not db.query(Supplier).get(body.supplier_id):
+        raise HTTPException(404, "Fournisseur introuvable")
+    if not db.query(Product).get(body.product_id):
+        raise HTTPException(404, "Produit introuvable")
+    norm = _normalize_alias(body.alias_text)
+    if not norm:
+        raise HTTPException(400, "Libellé vide")
+    existing = db.query(SupplierProductAlias).filter(
+        SupplierProductAlias.supplier_id == body.supplier_id,
+        SupplierProductAlias.alias_text == norm,
+    ).first()
+    if existing:
+        existing.product_id = body.product_id
+        existing.updated_at = datetime.utcnow()
+        db.commit()
+        return {"id": existing.id, "ok": True, "updated": True}
+    a = SupplierProductAlias(
+        supplier_id=body.supplier_id,
+        alias_text=norm,
+        product_id=body.product_id,
+    )
+    db.add(a)
+    db.commit()
+    db.refresh(a)
+    return {"id": a.id, "ok": True, "created": True}
+
+
+@app.delete("/api/supplier-aliases/{aid}")
+def delete_supplier_alias(aid: int, db: Session = Depends(get_db)):
+    a = db.query(SupplierProductAlias).get(aid)
+    if not a:
+        raise HTTPException(404)
+    db.delete(a)
+    db.commit()
+    return {"ok": True}
 
 
 @app.post("/api/delivery-checks/{cid}/reject")

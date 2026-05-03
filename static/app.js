@@ -5751,6 +5751,16 @@ async function renderAdmin(el) {
       <div id="db-backups-list" style="font-size:12px">Chargement…</div>
     </div>
 
+    <div style="margin-top:14px;padding:14px;background:var(--surface-alt);border-radius:10px;border:1px solid var(--border)">
+      <div style="font-weight:800;font-size:13px;margin-bottom:6px">🔗 Alias libellés BL → produits</div>
+      <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px">
+        Quand un fournisseur utilise un libellé bizarre sur ses BL (ex: <em>"COCA COLA SANS SUCRE 3 20X33CLSLEEK"</em>),
+        tu l'associes une fois à ton produit du catalogue (via ✏️ sur la page de validation BL).
+        Le logiciel mémorise ici l'association : aux livraisons suivantes du même fournisseur, le libellé sera reconnu automatiquement.
+      </div>
+      <div id="alias-list-area" style="font-size:12px">Chargement…</div>
+    </div>
+
     <div style="margin-top:20px;padding:14px;background:#FEF2F2;border-radius:10px;border:1px solid #FECACA">
       <div style="font-weight:800;font-size:13px;margin-bottom:10px;color:#991B1B">⚠️ Actions destructives</div>
       <div style="display:flex;gap:12px;flex-wrap:wrap">
@@ -5777,6 +5787,52 @@ async function renderAdmin(el) {
   loadAlertSettings();
   loadBackupSettings();
   loadDbBackups();
+  loadSupplierAliases();
+}
+
+async function loadSupplierAliases() {
+  const area = document.getElementById("alias-list-area");
+  if (!area) return;
+  try {
+    const aliases = await api("/api/supplier-aliases");
+    if (!aliases.length) {
+      area.innerHTML = `<div style="color:var(--text-muted);font-style:italic;padding:8px 0">Aucun alias enregistré pour l'instant. Ils seront créés automatiquement quand tu utiliseras ✏️ sur les pages de validation BL.</div>`;
+      return;
+    }
+    // Regroupe par fournisseur
+    const bySupplier = {};
+    aliases.forEach(a => {
+      (bySupplier[a.supplier_name] ||= []).push(a);
+    });
+    const blocks = Object.keys(bySupplier).sort().map(supName => {
+      const rows = bySupplier[supName].map(a => `
+        <tr>
+          <td style="padding:6px 8px;border-bottom:1px solid var(--border);font-family:monospace;font-size:11px">${esc(a.alias_text)}</td>
+          <td style="padding:6px 8px;border-bottom:1px solid var(--border)">→ ${esc(a.product_name)}</td>
+          <td style="padding:6px 8px;border-bottom:1px solid var(--border);text-align:right">
+            <button class="btn btn-sm" style="background:transparent;color:#DC2626;border:1px solid #FECACA;font-size:11px" onclick="deleteSupplierAlias(${a.id})" title="Supprimer cet alias">✕</button>
+          </td>
+        </tr>`).join("");
+      return `
+        <div style="margin-bottom:10px">
+          <div style="font-weight:700;font-size:12px;color:var(--text);margin-bottom:4px">🚚 ${esc(supName)} <span style="color:var(--text-muted);font-weight:400">(${bySupplier[supName].length})</span></div>
+          <table style="width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--border);border-radius:6px;overflow:hidden">
+            ${rows}
+          </table>
+        </div>`;
+    }).join("");
+    area.innerHTML = blocks;
+  } catch(e) {
+    area.innerHTML = `<div style="color:#DC2626">Erreur : ${esc(e.message)}</div>`;
+  }
+}
+
+async function deleteSupplierAlias(aid) {
+  if (!confirm("Supprimer cet alias ? Le fournisseur ne sera plus reconnu automatiquement.")) return;
+  try {
+    await api(`/api/supplier-aliases/${aid}`, { method: "DELETE" });
+    loadSupplierAliases();
+  } catch(e) { alert("Erreur : " + e.message); }
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -7088,6 +7144,7 @@ function openDcProductEditor(itemId) {
     <div id="dc-edit-pane-reassign" class="dc-edit-pane" style="display:none">
       <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">
         Lier cette ligne du BL à un autre produit existant. Le catalogue n'est pas modifié, seule cette ligne change.
+        <br>💡 <strong>Mémorisé automatiquement</strong> : aux prochaines livraisons de ce fournisseur, le même libellé sera auto-associé.
       </p>
       <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Produit du catalogue</label>
       <select id="dc-edit-reassign-select" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);margin-bottom:14px">
@@ -7103,6 +7160,7 @@ function openDcProductEditor(itemId) {
     <div id="dc-edit-pane-create" class="dc-edit-pane" style="display:none">
       <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">
         Crée un nouveau produit dans le catalogue et l'associe à cette ligne du BL.
+        <br>💡 <strong>Mémorisé automatiquement</strong> : aux prochaines livraisons de ce fournisseur, le libellé d'origine sera auto-associé à ce nouveau produit.
       </p>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
         <div>
