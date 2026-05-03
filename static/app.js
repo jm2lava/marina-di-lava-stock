@@ -1259,7 +1259,9 @@ function renderSupplierCell(p) {
 function openProductForm(id) {
   const p = id ? allProducts.find(x => x.id === id) : null;
   const title = p ? `Modifier — ${esc(p.name)}` : "Nouveau produit";
-  const categories = ["Bières","Vins Blancs","Vins Rosés","Vins Rouges","Champagnes","Anisés","Apéritifs","Rhums","Gins","Whiskies","Vodkas","Cachaça","Tequilas","Digestifs","Eaux","Sodas","Cocktails SA","Autres"];
+  const _baseCats = ["Bières","Vins Blancs","Vins Rosés","Vins Rouges","Champagnes","Anisés","Apéritifs","Rhums","Gins","Whiskies","Vodkas","Cachaça","Tequilas","Digestifs","Eaux","Sodas","Jus de fruit","Cocktails SA","Autres"];
+  const _realCats = (allProducts || []).map(p => p.category).filter(Boolean);
+  const categories = [...new Set([..._baseCats, ..._realCats])].sort((a, b) => a.localeCompare(b));
 
   openModal(`
     <h3 style="margin-bottom:16px">${title}</h3>
@@ -8523,7 +8525,9 @@ function flashOpenCreate(index) {
   const item = flashResults.items[index];
   if (!item) return;
 
-  const categories = ["Bières","Vins Blancs","Vins Rosés","Vins Rouges","Champagnes","Anisés","Apéritifs","Rhums","Gins","Whiskies","Vodkas","Cachaça","Tequilas","Digestifs","Eaux","Sodas","Cocktails SA","Autres"];
+  const _baseCats = ["Bières","Vins Blancs","Vins Rosés","Vins Rouges","Champagnes","Anisés","Apéritifs","Rhums","Gins","Whiskies","Vodkas","Cachaça","Tequilas","Digestifs","Eaux","Sodas","Jus de fruit","Cocktails SA","Autres"];
+  const _realCats = (allProducts || []).map(p => p.category).filter(Boolean);
+  const categories = [...new Set([..._baseCats, ..._realCats])].sort((a, b) => a.localeCompare(b));
 
   // Essayer de deviner la catégorie depuis la détection IA
   const aiCat = (item.category || item.product_name || "").toLowerCase();
