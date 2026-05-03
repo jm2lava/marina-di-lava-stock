@@ -116,6 +116,28 @@ class SupplierProductAlias(Base):
     product  = relationship("Product")
 
 
+class Deposit(Base):
+    """Consignes (futs, bouteilles CO2, caisses) — montant facturé en garantie
+    et restitué quand le livreur récupère le contenant vide.
+    """
+    __tablename__ = "deposits"
+    id = Column(Integer, primary_key=True, index=True)
+    supplier_id = Column(Integer, ForeignKey("suppliers.id"), nullable=False, index=True)
+    delivery_check_id = Column(Integer, ForeignKey("delivery_checks.id"), nullable=True, index=True)
+    container_label = Column(String, nullable=False)         # ex: "Fût Pietra Ambre 20L"
+    quantity = Column(Integer, default=1)                    # nombre de contenants
+    unit_amount = Column(Float, default=0)                   # montant unitaire (€)
+    returned_quantity = Column(Integer, default=0)
+    return_proof = Column(Text, default="")                  # base64 photo/PDF du reçu de déconsigne
+    return_proof_type = Column(String, default="")           # mime type
+    notes = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    returned_at = Column(DateTime, nullable=True)            # date de la dernière déconsigne
+
+    supplier = relationship("Supplier")
+    delivery_check = relationship("DeliveryCheck")
+
+
 class ImportLog(Base):
     __tablename__ = "imports_log"
     id = Column(Integer, primary_key=True, index=True)

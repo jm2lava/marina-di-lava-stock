@@ -333,6 +333,7 @@ function renderView(view) {
     case "daily_control": renderDailyControl(app); break;
     case "service_alert": renderServiceAlert(app); break;
     case "delivery_check": renderDeliveryCheck(app); break;
+    case "deposits":  renderDeposits(app); break;
     case "admin":     renderAdmin(app); break;
     case "staff":     renderStaff(app); break;
   }
@@ -394,6 +395,14 @@ async function updateAlertBadge() {
   } catch {}
   updateMargesBadge();
   updateDeliveryCheckBadge();
+  updateDepositsBadgeFromApi();
+}
+
+async function updateDepositsBadgeFromApi() {
+  try {
+    const s = await api("/api/deposits/summary");
+    updateDepositsBadge(s?.active_count || 0);
+  } catch(_) { /* silent */ }
 }
 
 function updateMargesBadge() {
@@ -5307,6 +5316,321 @@ const LOSS_REASON_ICON = {
   "Casse":"💥","Offert maison":"🍺","Dégustation":"👅",
   "Vol suspecté":"🕵️","Périmé":"🗑️","Autre":"❓"
 };
+
+// ══════════════════════════════════════════════════════════════════════════
+// CONSIGNES (futs, bouteilles CO2…)
+// ══════════════════════════════════════════════════════════════════════════
+
+let _depositsCache = [];
+let _depositsSummary = null;
+let _depositsFilter = "active"; // "active" | "returned" | "all"
+
+async function renderDeposits(el) {
+  el.innerHTML = `<div class="dc-wrap">
+    <div class="dc-header">
+      <div>
+        <h2 class="dc-title">🛢 Consignes</h2>
+        <p class="dc-sub">Suivi des contenants consignés (futs, bouteilles CO2, caisses) et des reprises par les livreurs. Tu peux joindre une photo du reçu de déconsigne.</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-primary" onclick="openDepositForm()">+ Nouvelle consigne</button>
+      </div>
+    </div>
+    <div id="deposits-kpi-row" style="margin-bottom:16px"></div>
+    <div style="display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap">
+      <button class="btn btn-sm dep-tab ${_depositsFilter==='active'?'btn-primary':'btn-outline'}"   onclick="setDepositsFilter('active')">🔴 En cours</button>
+      <button class="btn btn-sm dep-tab ${_depositsFilter==='returned'?'btn-primary':'btn-outline'}" onclick="setDepositsFilter('returned')">✅ Retournées</button>
+      <button class="btn btn-sm dep-tab ${_depositsFilter==='all'?'btn-primary':'btn-outline'}"      onclick="setDepositsFilter('all')">📋 Toutes</button>
+    </div>
+    <div id="deposits-list">Chargement…</div>
+  </div>`;
+  await loadDepositsAll();
+}
+
+function setDepositsFilter(f) {
+  _depositsFilter = f;
+  renderDeposits(document.getElementById("app"));
+}
+
+async function loadDepositsAll() {
+  try {
+    const [list, sum] = await Promise.all([
+      api(`/api/deposits?status=${encodeURIComponent(_depositsFilter)}`),
+      api("/api/deposits/summary"),
+    ]);
+    _depositsCache = list || [];
+    _depositsSummary = sum || null;
+    _renderDepositsKpis();
+    _renderDepositsList();
+    updateDepositsBadge(_depositsSummary?.active_count || 0);
+  } catch(e) {
+    document.getElementById("deposits-list").innerHTML = `<div style="color:#DC2626">Erreur : ${esc(e.message)}</div>`;
+  }
+}
+
+function updateDepositsBadge(n) {
+  const b = document.getElementById("deposits-badge");
+  if (!b) return;
+  if (n > 0) { b.textContent = String(n); b.classList.remove("hidden"); }
+  else b.classList.add("hidden");
+}
+
+function _renderDepositsKpis() {
+  const root = document.getElementById("deposits-kpi-row");
+  if (!root || !_depositsSummary) return;
+  const s = _depositsSummary;
+  const oldest = s.oldest_at ? new Date(s.oldest_at).toLocaleDateString("fr-FR") : "—";
+  root.innerHTML = `
+    <div class="db-kpi-row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px">
+      <div class="db-kpi-card" style="background:linear-gradient(135deg,#FCE8E8,#FFB4B4);color:#7F1D1D;padding:14px;border-radius:12px">
+        <div style="font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;opacity:0.8">Montant en cours</div>
+        <div style="font-size:26px;font-weight:900;margin-top:4px">€${(s.total_outstanding || 0).toFixed(2)}</div>
+        <div style="font-size:11px;margin-top:4px;opacity:0.8">${s.total_units} contenant${s.total_units > 1 ? 's' : ''} chez le fournisseur</div>
+      </div>
+      <div class="db-kpi-card" style="background:var(--surface);border:1px solid var(--border);padding:14px;border-radius:12px">
+        <div style="font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--text-muted)">Plus ancienne</div>
+        <div style="font-size:18px;font-weight:800;margin-top:4px">${esc(oldest)}</div>
+        <div style="font-size:11px;color:var(--text-muted);margin-top:4px">${s.active_count} ligne${s.active_count > 1 ? 's' : ''} active${s.active_count > 1 ? 's' : ''}</div>
+      </div>
+      ${(s.by_supplier || []).slice(0, 3).map(b => `
+        <div class="db-kpi-card" style="background:var(--surface);border:1px solid var(--border);padding:14px;border-radius:12px">
+          <div style="font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--text-muted)">${esc(b.supplier_name)}</div>
+          <div style="font-size:20px;font-weight:800;margin-top:4px">€${b.amount.toFixed(2)}</div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:4px">${b.count} contenant${b.count > 1 ? 's' : ''}</div>
+        </div>`).join("")}
+    </div>`;
+}
+
+function _renderDepositsList() {
+  const root = document.getElementById("deposits-list");
+  if (!root) return;
+  if (!_depositsCache.length) {
+    root.innerHTML = `<div class="dc-empty">Aucune consigne ${_depositsFilter==="active"?"en cours":(_depositsFilter==="returned"?"retournée":"")}.</div>`;
+    return;
+  }
+  // Regroupé par fournisseur
+  const groups = {};
+  for (const d of _depositsCache) {
+    (groups[d.supplier_name] ||= []).push(d);
+  }
+  root.innerHTML = Object.keys(groups).sort().map(supName => {
+    const rows = groups[supName].map(d => {
+      const statusBadge = d.status === "returned"
+        ? `<span class="dc-applied-pill" style="background:rgba(22,163,74,0.15);color:#15803D">✅ Retournée</span>`
+        : (d.status === "partial"
+            ? `<span class="dc-applied-pill" style="background:rgba(202,138,4,0.15);color:#A16207">⏳ Partielle</span>`
+            : `<span class="dc-applied-pill" style="background:rgba(220,38,38,0.15);color:#991B1B">🔴 En cours</span>`);
+      const created = d.created_at ? new Date(d.created_at).toLocaleDateString("fr-FR") : "";
+      return `
+        <tr>
+          <td style="padding:10px">
+            <strong>${esc(d.container_label)}</strong> ${statusBadge}
+            ${d.notes ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px">📝 ${esc(d.notes)}</div>` : ""}
+            <div style="font-size:11px;color:var(--text-faint);margin-top:2px">Consignée le ${created}</div>
+          </td>
+          <td style="padding:10px;text-align:right;white-space:nowrap">
+            <div style="font-weight:700">${d.returned_quantity}/${d.quantity}</div>
+            <div style="font-size:11px;color:var(--text-muted)">retournés</div>
+          </td>
+          <td style="padding:10px;text-align:right;white-space:nowrap">
+            <div style="font-weight:700">€${d.unit_amount.toFixed(2)}</div>
+            <div style="font-size:11px;color:var(--text-muted)">unité</div>
+          </td>
+          <td style="padding:10px;text-align:right;white-space:nowrap">
+            <div style="font-weight:800;color:#991B1B">€${d.outstanding_amount.toFixed(2)}</div>
+            <div style="font-size:11px;color:var(--text-muted)">en cours</div>
+          </td>
+          <td style="padding:10px;text-align:right;white-space:nowrap">
+            ${d.has_return_proof ? `<button class="btn btn-sm btn-outline" onclick="viewDepositProof(${d.id})" title="Voir le reçu">🖼</button>` : ''}
+            ${d.remaining_quantity > 0
+              ? `<button class="btn btn-sm btn-primary" onclick="openDepositReturn(${d.id})" title="Le livreur a repris">↩ Retour</button>`
+              : ''}
+            <button class="btn btn-sm btn-outline" onclick="openDepositForm(${d.id})" title="Modifier">✏</button>
+            <button class="btn btn-sm" style="background:transparent;color:#DC2626;border:1px solid #FECACA" onclick="deleteDeposit(${d.id})" title="Supprimer">✕</button>
+          </td>
+        </tr>`;
+    }).join("");
+    return `
+      <div style="margin-bottom:18px">
+        <h3 style="font-size:14px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;margin:0 0 8px;font-weight:700">🚚 ${esc(supName)}</h3>
+        <div class="table-wrap"><table style="width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden">
+          ${rows}
+        </table></div>
+      </div>`;
+  }).join("");
+}
+
+function openDepositForm(id) {
+  const d = id ? _depositsCache.find(x => x.id === id) : null;
+  const supplierOptions = (allSuppliers || [])
+    .map(s => `<option value="${s.id}" ${d && d.supplier_id === s.id ? "selected" : ""}>${esc(s.name)}</option>`)
+    .join("");
+  openModal(`
+    <h3 style="margin-bottom:12px">${d ? "✏️ Modifier la consigne" : "➕ Nouvelle consigne"}</h3>
+    <div class="form-row-2">
+      <div class="form-group">
+        <label>Fournisseur *</label>
+        <select id="dep-supplier" ${d ? "disabled" : ""}>
+          <option value="">— Choisir —</option>
+          ${supplierOptions}
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Contenant *</label>
+        <input type="text" id="dep-label" placeholder="ex: Fût Pietra Ambre 20L" value="${esc(d?.container_label || '')}"/>
+      </div>
+    </div>
+    <div class="form-row-3">
+      <div class="form-group">
+        <label>Quantité *</label>
+        <input type="number" id="dep-qty" min="1" step="1" value="${d?.quantity ?? 1}"/>
+      </div>
+      <div class="form-group">
+        <label>Montant unitaire (€) *</label>
+        <input type="number" id="dep-amount" min="0" step="0.01" value="${d?.unit_amount ?? ''}"/>
+      </div>
+      <div class="form-group">
+        <label>Total</label>
+        <input type="text" id="dep-total" disabled value="—"/>
+      </div>
+    </div>
+    <div class="form-group">
+      <label>Notes (facultatif)</label>
+      <input type="text" id="dep-notes" placeholder="ex: livraison du 28/04 — BL n°129915" value="${esc(d?.notes || '')}"/>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+      <button class="btn btn-outline" onclick="closeModal()">Annuler</button>
+      <button class="btn btn-primary" onclick="saveDeposit(${d?.id || 'null'})">${d ? "Enregistrer" : "Créer"}</button>
+    </div>
+  `);
+  // Live-update du total
+  const update = () => {
+    const q = parseFloat(document.getElementById("dep-qty").value || "0");
+    const a = parseFloat(document.getElementById("dep-amount").value || "0");
+    const t = (q * a).toFixed(2);
+    document.getElementById("dep-total").value = isNaN(q*a) ? "—" : `€${t}`;
+  };
+  ["dep-qty","dep-amount"].forEach(id => document.getElementById(id).addEventListener("input", update));
+  update();
+}
+
+async function saveDeposit(id) {
+  const supplierId = parseInt(document.getElementById("dep-supplier")?.value || "", 10);
+  const label = (document.getElementById("dep-label")?.value || "").trim();
+  const qty   = parseInt(document.getElementById("dep-qty")?.value || "0", 10);
+  const amt   = parseFloat(document.getElementById("dep-amount")?.value || "0");
+  const notes = (document.getElementById("dep-notes")?.value || "").trim();
+  if (!id && !supplierId) { alert("Choisis un fournisseur."); return; }
+  if (!label) { alert("Libellé du contenant obligatoire."); return; }
+  if (qty <= 0) { alert("Quantité > 0."); return; }
+  try {
+    if (id) {
+      await api(`/api/deposits/${id}`, {
+        method: "PUT", headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ container_label: label, quantity: qty, unit_amount: amt, notes }),
+      });
+    } else {
+      await api("/api/deposits", {
+        method: "POST", headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ supplier_id: supplierId, container_label: label, quantity: qty, unit_amount: amt, notes }),
+      });
+    }
+    closeModal();
+    loadDepositsAll();
+  } catch(e) { alert("Erreur : " + e.message); }
+}
+
+async function deleteDeposit(id) {
+  const d = _depositsCache.find(x => x.id === id);
+  if (!d) return;
+  if (!confirm(`Supprimer la consigne "${d.container_label}" (${d.quantity} unité${d.quantity>1?'s':''}) ?\nCette action est irréversible.`)) return;
+  try {
+    await api(`/api/deposits/${id}`, { method: "DELETE" });
+    loadDepositsAll();
+  } catch(e) { alert("Erreur : " + e.message); }
+}
+
+function openDepositReturn(id) {
+  const d = _depositsCache.find(x => x.id === id);
+  if (!d) return;
+  const remaining = d.remaining_quantity;
+  const today = new Date().toISOString().slice(0, 10);
+  openModal(`
+    <h3 style="margin-bottom:12px">↩ Reprise par le livreur</h3>
+    <div style="font-size:13px;color:var(--text-muted);margin-bottom:14px">
+      <strong>${esc(d.container_label)}</strong> — il reste <strong>${remaining}</strong> contenant${remaining>1?'s':''} chez le fournisseur (€${d.outstanding_amount.toFixed(2)}).
+    </div>
+    <div class="form-row-2">
+      <div class="form-group">
+        <label>Quantité reprise *</label>
+        <input type="number" id="dep-ret-qty" min="1" max="${remaining}" step="1" value="${remaining}"/>
+      </div>
+      <div class="form-group">
+        <label>Date de reprise</label>
+        <input type="date" id="dep-ret-date" value="${today}"/>
+      </div>
+    </div>
+    <div class="form-group">
+      <label>Reçu de déconsigne (photo / PDF, facultatif)</label>
+      <input type="file" id="dep-ret-file" accept="image/*,application/pdf,.pdf"/>
+      <small style="display:block;margin-top:4px;color:var(--text-faint);font-size:11px">💡 Photographie le reçu papier que te donne le livreur pour preuve.</small>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+      <button class="btn btn-outline" onclick="closeModal()">Annuler</button>
+      <button class="btn btn-primary" onclick="confirmDepositReturn(${id})">Enregistrer la reprise</button>
+    </div>
+  `);
+}
+
+async function confirmDepositReturn(id) {
+  const qty  = parseInt(document.getElementById("dep-ret-qty")?.value || "0", 10);
+  const date = document.getElementById("dep-ret-date")?.value || "";
+  const file = document.getElementById("dep-ret-file")?.files?.[0];
+  if (qty <= 0) { alert("Quantité > 0."); return; }
+  try {
+    await api(`/api/deposits/${id}/return`, {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ returned_quantity: qty, returned_at: date ? `${date}T12:00:00` : null }),
+    });
+    if (file) {
+      const compressed = file.type.startsWith("image/") ? await compressImageForUpload(file, 1600, 0.85) : file;
+      const fd = new FormData();
+      fd.append("file", compressed);
+      const r = await fetch(`/api/deposits/${id}/return-photo`, {
+        method: "POST",
+        headers: authToken ? { "Authorization": `Bearer ${authToken}` } : {},
+        body: fd,
+      });
+      if (!r.ok) throw new Error((await r.json().catch(()=>({detail:r.statusText}))).detail);
+    }
+    closeModal();
+    loadDepositsAll();
+  } catch(e) { alert("Erreur : " + e.message); }
+}
+
+async function viewDepositProof(id) {
+  try {
+    const r = await fetch(`/api/deposits/${id}/return-photo`, {
+      headers: authToken ? { "Authorization": `Bearer ${authToken}` } : {},
+    });
+    if (!r.ok) throw new Error("Reçu introuvable");
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const isPdf = blob.type === "application/pdf";
+    openModal(`
+      <h3 style="margin-bottom:12px">🖼 Reçu de déconsigne</h3>
+      <div style="text-align:center;padding:10px 0;max-height:75vh;overflow:auto">
+        ${isPdf
+          ? `<iframe src="${url}" style="width:100%;height:70vh;border:none;border-radius:8px"></iframe>`
+          : `<img src="${url}" alt="Reçu" style="max-width:100%;max-height:70vh;border-radius:8px;box-shadow:var(--shadow-md)"/>`}
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">
+        <a href="${url}" download="recu-deconsigne-${id}.${isPdf ? 'pdf' : 'jpg'}" class="btn btn-outline">⬇ Télécharger</a>
+        <button class="btn btn-outline" onclick="closeModal()">Fermer</button>
+      </div>`);
+  } catch(e) { alert("Erreur : " + e.message); }
+}
+
 
 async function renderShrinkage(app) {
   app.innerHTML = `<div class="sh-wrap">
