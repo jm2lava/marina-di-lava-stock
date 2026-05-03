@@ -114,6 +114,34 @@ with engine.connect() as _conn:
         _conn.commit()
     except Exception:
         pass
+    # purchase_vat_rate + sale_vat_rate_takeaway sur products (TVA Corse)
+    # Achat: 0,021 non-alc / 0,20 alcools / 0,00 vins corses (à éditer manuellement)
+    # Emporter: 0,021 non-alc / 0,20 alcools
+    _NON_ALC_CATS = ('Eaux','Sodas','Cocktails SA','Jus de fruit')
+    try:
+        _conn.execute(_text("ALTER TABLE products ADD COLUMN purchase_vat_rate REAL DEFAULT 0.20"))
+        _conn.commit()
+        _conn.execute(_text(
+            f"UPDATE products SET purchase_vat_rate = 0.021 WHERE category IN {_NON_ALC_CATS}"
+        ))
+        _conn.execute(_text(
+            f"UPDATE products SET purchase_vat_rate = 0.20  WHERE category NOT IN {_NON_ALC_CATS}"
+        ))
+        _conn.commit()
+    except Exception:
+        pass
+    try:
+        _conn.execute(_text("ALTER TABLE products ADD COLUMN sale_vat_rate_takeaway REAL DEFAULT 0.20"))
+        _conn.commit()
+        _conn.execute(_text(
+            f"UPDATE products SET sale_vat_rate_takeaway = 0.021 WHERE category IN {_NON_ALC_CATS}"
+        ))
+        _conn.execute(_text(
+            f"UPDATE products SET sale_vat_rate_takeaway = 0.20  WHERE category NOT IN {_NON_ALC_CATS}"
+        ))
+        _conn.commit()
+    except Exception:
+        pass
     # role sur staff (service | manager)
     try:
         _conn.execute(_text("ALTER TABLE staff ADD COLUMN role TEXT DEFAULT 'service'"))
@@ -276,6 +304,8 @@ def calc_product(p: Product) -> dict:
         "barcode": p.barcode or "",
         "archived": bool(p.archived),
         "vat_rate": vat_rate,
+        "purchase_vat_rate": p.purchase_vat_rate if p.purchase_vat_rate is not None else 0.20,
+        "sale_vat_rate_takeaway": p.sale_vat_rate_takeaway if p.sale_vat_rate_takeaway is not None else 0.20,
         "cout_unitaire": round(cout_unitaire, 4) if cout_unitaire is not None else None,
         "marge": round(marge, 1) if marge is not None else None,
         "marge_color": marge_color,
@@ -2954,6 +2984,8 @@ class ProductIn(BaseModel):
     is_estimated: bool = False
     barcode: str = ""
     vat_rate: float = 0.20
+    purchase_vat_rate: float = 0.20
+    sale_vat_rate_takeaway: float = 0.20
 
 
 @app.get("/api/produits")

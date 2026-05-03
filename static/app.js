@@ -1290,11 +1290,35 @@ function openProductForm(id) {
           <input type="number" name="sale_price_ttc" step="0.01" value="${p && p.sale_price_ttc !== null ? p.sale_price_ttc : ''}"/>
         </div>
         <div class="form-group">
-          <label>TVA</label>
+          <label>TVA vente sur place</label>
           <select name="vat_rate">
-            <option value="0.20" ${!p || p.vat_rate == null || Math.abs(p.vat_rate - 0.20) < 0.001 ? 'selected' : ''}>20 % (alcool)</option>
-            <option value="0.10" ${p && Math.abs((p.vat_rate || 0) - 0.10) < 0.001 ? 'selected' : ''}>10 % (softs, eaux, cocktails SA)</option>
+            <option value="0.10"  ${!p || p.vat_rate == null || Math.abs((p.vat_rate || 0) - 0.10)  < 0.001 ? 'selected' : ''}>10 % (Corse — toutes boissons sur place)</option>
+            <option value="0.20"  ${p && Math.abs((p.vat_rate || 0) - 0.20)  < 0.001 ? 'selected' : ''}>20 % (alcool métropole)</option>
             <option value="0.055" ${p && Math.abs((p.vat_rate || 0) - 0.055) < 0.001 ? 'selected' : ''}>5,5 %</option>
+            <option value="0.021" ${p && Math.abs((p.vat_rate || 0) - 0.021) < 0.001 ? 'selected' : ''}>2,10 %</option>
+            <option value="0"     ${p && Math.abs((p.vat_rate || 0) - 0.0)   < 0.001 ? 'selected' : ''}>0 %</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row-2">
+        <div class="form-group">
+          <label>TVA achat</label>
+          <select name="purchase_vat_rate">
+            <option value="0.20"  ${!p || p.purchase_vat_rate == null || Math.abs((p.purchase_vat_rate || 0) - 0.20)  < 0.001 ? 'selected' : ''}>20 % (alcool)</option>
+            <option value="0.021" ${p && Math.abs((p.purchase_vat_rate || 0) - 0.021) < 0.001 ? 'selected' : ''}>2,10 % (Corse — boissons non-alc)</option>
+            <option value="0"     ${p && Math.abs((p.purchase_vat_rate || 0) - 0.0)   < 0.001 ? 'selected' : ''}>0 % (vins corses)</option>
+            <option value="0.055" ${p && Math.abs((p.purchase_vat_rate || 0) - 0.055) < 0.001 ? 'selected' : ''}>5,5 %</option>
+            <option value="0.10"  ${p && Math.abs((p.purchase_vat_rate || 0) - 0.10)  < 0.001 ? 'selected' : ''}>10 %</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>TVA vente à emporter</label>
+          <select name="sale_vat_rate_takeaway">
+            <option value="0.20"  ${!p || p.sale_vat_rate_takeaway == null || Math.abs((p.sale_vat_rate_takeaway || 0) - 0.20)  < 0.001 ? 'selected' : ''}>20 % (alcool)</option>
+            <option value="0.021" ${p && Math.abs((p.sale_vat_rate_takeaway || 0) - 0.021) < 0.001 ? 'selected' : ''}>2,10 % (Corse — non-alc)</option>
+            <option value="0.055" ${p && Math.abs((p.sale_vat_rate_takeaway || 0) - 0.055) < 0.001 ? 'selected' : ''}>5,5 %</option>
+            <option value="0.10"  ${p && Math.abs((p.sale_vat_rate_takeaway || 0) - 0.10)  < 0.001 ? 'selected' : ''}>10 %</option>
+            <option value="0"     ${p && Math.abs((p.sale_vat_rate_takeaway || 0) - 0.0)   < 0.001 ? 'selected' : ''}>0 %</option>
           </select>
         </div>
       </div>
@@ -1419,7 +1443,9 @@ async function submitProductForm(e, id) {
     sale_price_ttc:  fd.get("sale_price_ttc")  ? parseFloat(fd.get("sale_price_ttc"))  : null,
     is_estimated:    fd.get("is_estimated") === "on",
     barcode:         fd.get("barcode") || "",
-    vat_rate:        fd.get("vat_rate") ? parseFloat(fd.get("vat_rate")) : 0.20,
+    vat_rate:               fd.get("vat_rate")               !== null ? parseFloat(fd.get("vat_rate"))               : 0.10,
+    purchase_vat_rate:      fd.get("purchase_vat_rate")      !== null ? parseFloat(fd.get("purchase_vat_rate"))      : 0.20,
+    sale_vat_rate_takeaway: fd.get("sale_vat_rate_takeaway") !== null ? parseFloat(fd.get("sale_vat_rate_takeaway")) : 0.20,
   };
   try {
     let pid = id;
@@ -7258,7 +7284,9 @@ async function dcRenameProduct(itemId) {
       sale_price_ttc: cur.sale_price_ttc ?? null,
       is_estimated: !!cur.is_estimated,
       barcode: cur.barcode ?? "",
-      vat_rate: cur.vat_rate ?? 0.20,
+      vat_rate: cur.vat_rate ?? 0.10,
+      purchase_vat_rate:      cur.purchase_vat_rate ?? 0.20,
+      sale_vat_rate_takeaway: cur.sale_vat_rate_takeaway ?? 0.20,
     };
     await api(`/api/products/${it.product_id}`, {
       method: "PUT", headers: {"Content-Type":"application/json"},
@@ -7296,6 +7324,9 @@ async function dcCreateAndAssignProduct(itemId) {
   if (!name) { alert("Nom obligatoire."); return; }
   if (!cat)  { alert("Catégorie obligatoire."); return; }
   try {
+    // Défauts TVA par catégorie (Corse) : non-alc à 2,10% achat + emporter ; alcools à 20%
+    const NON_ALC = ["Eaux","Sodas","Cocktails SA","Jus de fruit"];
+    const isNonAlc = NON_ALC.includes(cat);
     const newProd = await api("/api/products", {
       method: "POST", headers: {"Content-Type":"application/json"},
       body: JSON.stringify({
@@ -7303,7 +7334,10 @@ async function dcCreateAndAssignProduct(itemId) {
         purchase_price: isNaN(price) ? null : price,
         volume_cl: isNaN(vol) ? 70 : vol,
         alert_threshold: isNaN(alert_threshold) ? 2 : alert_threshold,
-        stock: 0, qty_per_pack: 1, vat_rate: 0.20,
+        stock: 0, qty_per_pack: 1,
+        vat_rate: 0.10,                                       // vente sur place : Corse 10% pour tout
+        purchase_vat_rate:      isNonAlc ? 0.021 : 0.20,
+        sale_vat_rate_takeaway: isNonAlc ? 0.021 : 0.20,
       }),
     });
     const updated = await api(`/api/delivery-checks/${__dcState.id}/items/${itemId}`, {
