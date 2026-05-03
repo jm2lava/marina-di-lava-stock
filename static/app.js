@@ -2354,8 +2354,9 @@ function renderDelivery(el) {
       <div class="upload-zone" id="delivery-zone" onclick="document.getElementById('delivery-file').click()">
         <div class="upload-icon">📷</div>
         <div style="font-size:15px;font-weight:700;color:var(--text-secondary);margin-bottom:6px">Glissez ou cliquez pour choisir</div>
-        <small>JPG, PNG, PDF — max 10 Mo</small>
-        <input type="file" id="delivery-file" accept="image/*,.pdf" onchange="setDeliveryFile(this)"/>
+        <small>JPG, PNG, PDF — max 25 Mo cumulés</small>
+        <small style="display:block;margin-top:4px;color:var(--text-faint)">💡 Plusieurs photos pour un BL multi-pages : sélectionne-les toutes en même temps</small>
+        <input type="file" id="delivery-file" accept="image/*,.pdf" multiple onchange="setDeliveryFile(this)"/>
       </div>
       <div id="delivery-filename" style="font-size:12px;color:var(--text-muted);margin-top:6px"></div>
       <div style="margin-top:16px">
@@ -2407,8 +2408,11 @@ function renderDelivery(el) {
   zone.addEventListener("dragleave", () => zone.classList.remove("drag-over"));
   zone.addEventListener("drop", e => {
     e.preventDefault(); zone.classList.remove("drag-over");
-    const f = e.dataTransfer.files[0];
-    if (f) { document.getElementById("delivery-file").files = e.dataTransfer.files; setDeliveryFile({ files: [f] }); }
+    const fs = e.dataTransfer.files;
+    if (fs && fs.length) {
+      document.getElementById("delivery-file").files = fs;
+      setDeliveryFile({ files: fs });
+    }
   });
   loadRecentImports();
 }
@@ -2766,21 +2770,40 @@ async function annulerImport(importId, reference, supplier) {
 }
 
 function setDeliveryFile(input) {
-  const f = input.files[0];
-  document.getElementById("delivery-filename").textContent = f ? `📎 ${f.name}` : "";
+  const fs = Array.from(input.files || []);
+  const el = document.getElementById("delivery-filename");
+  if (!fs.length) { el.textContent = ""; return; }
+  if (fs.length === 1) {
+    el.textContent = `📎 ${fs[0].name}`;
+  } else {
+    el.textContent = `📎 ${fs.length} fichiers : ${fs.map(f => f.name).join(", ")}`;
+  }
 }
 
 async function analyzeDelivery() {
-  const file = document.getElementById("delivery-file").files[0];
-  if (!file) { alert("Sélectionnez un fichier."); return; }
+  const files = Array.from(document.getElementById("delivery-file").files || []);
+  if (!files.length) { alert("Sélectionnez un fichier."); return; }
+  const hasPdf = files.some(f => f.name.toLowerCase().endsWith(".pdf"));
+  if (files.length > 1 && hasPdf) {
+    alert("Pour plusieurs fichiers, n'utilise que des photos (pas de PDF). Pour un PDF, importe-le seul (déjà multi-pages).");
+    return;
+  }
 
   const resultEl = document.getElementById("delivery-result");
   resultEl.innerHTML = `<div class="info-box">⏳ Analyse par Claude AI en cours…</div>`;
 
-  // Compresse les photos avant envoi (pas les PDF) : iPhone 4 Mo → ~300 Ko
-  const toUpload = await compressImageForUpload(file, 1800, 0.85);
   const fd = new FormData();
-  fd.append("file", toUpload);
+  if (files.length === 1) {
+    // Compat : champ singulier "file" pour le mono-fichier
+    const toUpload = hasPdf ? files[0] : await compressImageForUpload(files[0], 1800, 0.85);
+    fd.append("file", toUpload);
+  } else {
+    // Multi-photos : compresse chacune et envoie sous "files"
+    for (const f of files) {
+      const compressed = await compressImageForUpload(f, 1800, 0.85);
+      fd.append("files", compressed);
+    }
+  }
 
   try {
     const res = await api("/api/import/livraison", { method: "POST", body: fd });
@@ -7408,8 +7431,9 @@ async function openAiDeliveryModal() {
       que vous n'aurez plus qu'à valider.
     </p>
     <div class="form-group">
-      <label>Fichier (image ou PDF, max 10 Mo)</label>
-      <input type="file" id="ai-dc-file" accept="image/*,application/pdf,.pdf"/>
+      <label>Fichier(s) — image(s) ou PDF, max 25 Mo cumulés</label>
+      <input type="file" id="ai-dc-file" accept="image/*,application/pdf,.pdf" multiple/>
+      <small style="display:block;margin-top:4px;color:var(--text-faint);font-size:11px">💡 BL multi-pages en photos ? Sélectionne toutes les photos en même temps.</small>
     </div>
     <div class="form-group">
       <label>Fournisseur (optionnel — l'IA tentera de le détecter)</label>
@@ -7430,11 +7454,16 @@ async function openAiDeliveryModal() {
 }
 
 async function submitAiDelivery() {
-  const file = document.getElementById("ai-dc-file")?.files?.[0];
+  const fileList = Array.from(document.getElementById("ai-dc-file")?.files || []);
   const supplierId = parseInt(document.getElementById("ai-dc-supplier")?.value || "", 10) || null;
   const errEl = document.getElementById("ai-dc-error");
   if (errEl) errEl.textContent = "";
-  if (!file) { if (errEl) errEl.textContent = "Choisissez un fichier."; return; }
+  if (!fileList.length) { if (errEl) errEl.textContent = "Choisissez un fichier."; return; }
+  const hasPdf = fileList.some(f => (f.name || "").toLowerCase().endsWith(".pdf"));
+  if (fileList.length > 1 && hasPdf) {
+    if (errEl) errEl.textContent = "Pour plusieurs fichiers, n'utilise que des photos (pas de PDF).";
+    return;
+  }
 
   const loading = document.getElementById("ai-dc-loading");
   const btn = document.getElementById("ai-dc-submit");
@@ -7444,7 +7473,14 @@ async function submitAiDelivery() {
   try {
     // 1) Appel analyse IA
     const fd = new FormData();
-    fd.append("file", file);
+    if (fileList.length === 1) {
+      fd.append("file", fileList[0]);
+    } else {
+      for (const f of fileList) {
+        const compressed = await compressImageForUpload(f, 1800, 0.85);
+        fd.append("files", compressed);
+      }
+    }
     const r = await fetch("/api/import/livraison", {
       method: "POST",
       headers: authToken ? { "Authorization": `Bearer ${authToken}` } : {},

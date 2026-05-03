@@ -4886,17 +4886,129 @@ def _parse_auchan_pdf(content_bytes):
     return products_out, order_num
 
 
+async def _analyze_multi_image(items):
+    """Combine N photos (pages d'un même BL papier) en un seul appel Claude.
+
+    items = [{"filename":..., "content": bytes, "is_pdf": False}, ...]
+    """
+    import os
+    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(400, detail="Clé API Anthropic non configurée. Vérifiez le fichier .env")
+
+    import anthropic as _anthropic
+    client = _anthropic.Anthropic(api_key=api_key)
+
+    # Construit la liste de blocs image
+    image_blocks = []
+    for idx, it in enumerate(items, start=1):
+        ext = (it["filename"].rsplit(".", 1)[-1].lower() if "." in it["filename"] else "jpg")
+        media_map = {"jpg":"image/jpeg","jpeg":"image/jpeg","png":"image/png","webp":"image/webp","gif":"image/gif","heic":"image/jpeg"}
+        media_type = media_map.get(ext, "image/jpeg")
+        b64 = base64.standard_b64encode(it["content"]).decode("utf-8")
+        image_blocks.append({"type":"text", "text": f"--- Page {idx} ---"})
+        image_blocks.append({"type":"image","source":{"type":"base64","media_type":media_type,"data":b64}})
+
+    prompt_text = """Tu reçois plusieurs photos qui sont les PAGES SUCCESSIVES d'un MÊME bon de livraison ou facture. Tu dois extraire la liste UNIFIÉE de tous les produits, sans doublon, en suivant l'ordre de lecture (page 1, puis page 2, etc.).
+
+Pour chaque produit (réponds en JSON) :
+- "nom" : libellé complet (ex: "BOMBAY SAPPHIRE DRY GIN 40D70CL"). Conserve le volume final (1L, 70CL, etc.).
+- "quantite" : total d'unités INDIVIDUELLES (si N packs de X unités → quantite = N×X)
+- "prix_unitaire_ht" : prix unitaire HT en euros (null si absent). PAS le TTC.
+- "numero_facture" : numéro de facture/bon (même valeur pour toutes les lignes, "" si absent)
+
+🚨 RÈGLES STRICTES :
+1. PRIX = HT, JAMAIS TTC.
+2. NE JAMAIS FUSIONNER deux lignes différentes.
+3. NE JAMAIS METTRE de chiffres parasites dans le nom.
+4. IGNORE les indicateurs de promo : "5€ RI", "15% RI", "DONT X€", "OFFERTE", "GRATUIT", "5%".
+5. IGNORE les références internes / numéros à gauche du nom (ex: "000940993").
+6. IGNORE les lignes de frais : "FRAIS DE REGIE", "DECONSIGNE", "CONSIGNE", "FUT 30 EUROS".
+7. PROMO FOURN / GRATUIT : ajoute les colis au produit principal.
+
+📦 PACKS (très important) :
+Si le libellé contient "NxM", "NxMCL", "MxNCL", "NXMCL" : N est le nombre d'unités par pack.
+- quantite = qty_packs × N
+- prix_unitaire_ht = prix_par_pack_HT / N
+Exemples : "RED BULL 4X25CL" qty=6, prix=4,43€ → 24, 1,1075€ ; "COCA COLA 15X33CL" qty=16, prix=9,49€ → 240, 0,633€.
+
+📋 SI le BL est Auchan : colonne "Prix U. HT" pour le prix, JAMAIS "Prix U. TTC".
+📋 SI le BL est Socobo/DSAC : colonnes "VOLUME EFFECTIF" et "ALCOOL PUR" sont fiscales (litres) — IGNORE-les comme quantité.
+
+⚠️ DOUBLONS ENTRE PAGES : si une ligne apparaît identique sur 2 pages (en-tête répété, "suite page suivante", etc.), ne la compte QU'UNE SEULE FOIS.
+
+Identifie aussi le nom du fournisseur depuis l'en-tête.
+
+Réponds UNIQUEMENT en JSON valide :
+{"fournisseur":"Auchan","produits":[{"nom":"...","quantite":N,"prix_unitaire_ht":X.XX,"numero_facture":"..."}]}"""
+
+    try:
+        message = client.messages.create(
+            model="claude-sonnet-4-6",
+            max_tokens=8192,
+            messages=[{"role":"user","content": image_blocks + [{"type":"text","text": prompt_text}]}],
+        )
+    except _anthropic.BadRequestError as e:
+        raise HTTPException(400, detail=f"Photos non lisibles : {str(e)}")
+    except _anthropic.AuthenticationError:
+        raise HTTPException(401, detail="Clé API invalide. Vérifiez le fichier .env")
+    except Exception as e:
+        raise HTTPException(500, detail=f"Erreur lors de l'analyse : {str(e)}")
+
+    raw = (message.content[0].text or "").strip()
+    obj_start = raw.find("{")
+    obj_end = raw.rfind("}") + 1
+    if obj_start == -1 or obj_end <= obj_start:
+        raise HTTPException(400, detail="Le document n'a pas pu être analysé correctement.")
+    try:
+        parsed = json.loads(raw[obj_start:obj_end])
+    except json.JSONDecodeError:
+        raise HTTPException(400, detail="Le document n'a pas pu être analysé correctement.")
+    products = parsed.get("produits") or parsed.get("products") or []
+    fournisseur = parsed.get("fournisseur", "")
+    return {"products": products, "fournisseur": fournisseur}
+
+
 @app.post("/api/import/livraison")
 @app.post("/api/import/delivery/analyze")
-async def analyze_delivery(file: UploadFile = File(...)):
+async def analyze_delivery(
+    file: Optional[UploadFile] = File(default=None),
+    files: List[UploadFile] = File(default=[]),
+):
+    """Analyse un BL/facture. Accepte 1 fichier (PDF ou image) OU plusieurs images
+    correspondant aux pages d'un même BL papier. Les multi-PDF ne sont pas
+    supportés (utilise un PDF déjà multi-pages)."""
     import os
-    content = await file.read()
-    if len(content) > 10 * 1024 * 1024:
-        raise HTTPException(400, detail="Fichier trop volumineux (max 10 Mo).")
-    is_pdf = file.filename.lower().endswith(".pdf")
-    # Pour les photos : réoriente selon EXIF (iPhone) avant envoi à l'IA
-    if not is_pdf:
-        content, _ = _apply_exif_orientation(content, "image/jpeg")
+
+    # Combine pour rétro-compat : "file" (singulier) reste accepté
+    upload_list = list(files) if files else ([file] if file else [])
+    if not upload_list:
+        raise HTTPException(400, detail="Aucun fichier fourni.")
+
+    # Lit chaque fichier + applique l'EXIF aux photos
+    items = []
+    total_size = 0
+    for f in upload_list:
+        c = await f.read()
+        total_size += len(c)
+        if total_size > 25 * 1024 * 1024:
+            raise HTTPException(400, detail="Fichiers trop volumineux (max 25 Mo cumulés).")
+        is_pdf_f = (f.filename or "").lower().endswith(".pdf")
+        if not is_pdf_f:
+            c, _ = _apply_exif_orientation(c, "image/jpeg")
+        items.append({"filename": f.filename or "", "content": c, "is_pdf": is_pdf_f})
+
+    # Multi-fichier ne marche que pour des photos (plusieurs pages d'un BL papier)
+    if len(items) > 1:
+        if any(it["is_pdf"] for it in items):
+            raise HTTPException(400, detail="Pour plusieurs fichiers, n'utilise que des photos (pas de PDF). Pour un PDF, importe-le directement (déjà multi-pages).")
+        return await _analyze_multi_image(items)
+
+    # Cas mono-fichier : conserve la logique existante
+    only = items[0]
+    file = upload_list[0]
+    content = only["content"]
+    is_pdf = only["is_pdf"]
 
     # ── Pour les PDF : parsers déterministes (pdfplumber) ──
     if is_pdf:
