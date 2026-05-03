@@ -2678,6 +2678,40 @@ def delete_delivery_check_item(cid: int, iid: int, db: Session = Depends(get_db)
     return {"ok": True}
 
 
+class PatchDcItemIn(BaseModel):
+    product_id: Optional[int] = None
+    product_name: Optional[str] = None
+
+
+@app.patch("/api/delivery-checks/{cid}/items/{iid}")
+def patch_delivery_check_item(cid: int, iid: int, body: PatchDcItemIn, db: Session = Depends(get_db)):
+    """Réassocie une ligne du contrôle à un autre produit (ou met à jour son nom affiché).
+
+    Ne renomme PAS le produit du catalogue (utiliser PUT /api/products/{pid} pour ça).
+    Ne touche jamais à une ligne déjà appliquée au stock (stock_applied=True).
+    """
+    c = db.query(DeliveryCheck).get(cid)
+    if not c:
+        raise HTTPException(404)
+    if c.status == "validated":
+        raise HTTPException(400, "Contrôle déjà validé, impossible de modifier.")
+    it = db.query(DeliveryCheckItem).filter(DeliveryCheckItem.id == iid, DeliveryCheckItem.check_id == cid).first()
+    if not it:
+        raise HTTPException(404)
+    if getattr(it, "stock_applied", False):
+        raise HTTPException(400, "Cette ligne a déjà été appliquée au stock, impossible de la réassocier.")
+    if body.product_id is not None:
+        p = db.query(Product).get(body.product_id)
+        if not p:
+            raise HTTPException(404, detail="Produit cible introuvable.")
+        it.product_id = p.id
+        it.product_name = body.product_name or p.name
+    elif body.product_name is not None:
+        it.product_name = body.product_name
+    db.commit()
+    return _delivery_check_dict(c, for_role="manager")
+
+
 @app.post("/api/delivery-checks/{cid}/reject")
 def reject_delivery_check(cid: int, db: Session = Depends(get_db)):
     """Direction refuse (erreur manifeste, à recompter) → reset pour nouveau comptage."""

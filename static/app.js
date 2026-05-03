@@ -6921,8 +6921,10 @@ function _renderManagerValidationRows() {
           ? `<div style="font-size:10px;color:var(--text-faint)">actuel €${curPrice.toFixed(3)}</div>`
           : "");
 
+    const canEditProduct = __dcState.status !== "validated" && !isApplied;
     return `<tr class="${isApplied ? 'dc-row-applied' : ''}">
       <td><strong>${esc(it.product_name)}</strong>
+        ${canEditProduct ? `<button class="btn btn-sm dc-edit-prod-btn" onclick="openDcProductEditor(${it.id})" title="Modifier ce produit (renommer, réassocier, créer)">✏️</button>` : ''}
         ${isApplied ? '<span class="dc-applied-pill">✓ Déjà reçu</span>' : ''}
         ${it.notes ? `<br><span style="font-size:11px;color:var(--text-muted)">📝 ${esc(it.notes)}</span>` : ""}
       </td>
@@ -7041,6 +7043,194 @@ async function removeDcItem(itemId) {
 function setDcBl(i, v)    { __dcState.items[i].qty_bl = v === "" ? null : parseFloat(v); _renderManagerValidationRows(); }
 function setDcFinal(i, v) { __dcState.items[i].qty_validated = v === "" ? 0 : parseFloat(v); }
 function setDcPhys(i, v)  { __dcState.items[i].qty_physical = v === "" ? null : parseFloat(v); _renderManagerValidationRows(); }
+
+// ─── Édition produit depuis le contrôle de livraison ───────────────────────
+function openDcProductEditor(itemId) {
+  const it = (__dcState.items || []).find(x => x.id === itemId);
+  if (!it) return;
+  const linkedProduct = it.product_id ? (allProducts || []).find(p => p.id === it.product_id) : null;
+  const productOptions = (allProducts || [])
+    .filter(p => !p.archived)
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(p => `<option value="${p.id}" ${p.id === it.product_id ? "selected" : ""}>${esc(p.name)} (${esc(p.unit)})</option>`)
+    .join("");
+  const cats = ["Bières","Vins Blancs","Vins Rosés","Vins Rouges","Champagnes","Anisés","Apéritifs","Rhums","Gins","Whiskies","Vodkas","Cachaça","Tequilas","Digestifs","Eaux","Sodas","Cocktails SA","Autres"];
+  const catOptions = cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+
+  openModal(`
+    <h3 style="margin-bottom:14px">✏️ Modifier le produit du BL</h3>
+    <div style="font-size:13px;color:var(--text-muted);margin-bottom:14px">
+      Ligne actuelle : <strong>${esc(it.product_name)}</strong>
+      ${linkedProduct ? "" : '<span style="color:#DC2626;margin-left:6px">⚠ aucun produit du catalogue lié</span>'}
+    </div>
+
+    <div class="dc-edit-tabs" style="display:flex;gap:6px;margin-bottom:14px;border-bottom:1px solid var(--border)">
+      <button type="button" class="dc-edit-tab dc-edit-tab-active" data-tab="rename" onclick="_dcSwitchEditTab('rename')">📝 Renommer</button>
+      <button type="button" class="dc-edit-tab" data-tab="reassign" onclick="_dcSwitchEditTab('reassign')">🔀 Réassocier</button>
+      <button type="button" class="dc-edit-tab" data-tab="create" onclick="_dcSwitchEditTab('create')">➕ Créer</button>
+    </div>
+
+    <div id="dc-edit-pane-rename" class="dc-edit-pane">
+      <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">
+        Change le nom du produit dans tout le catalogue (autres BL, stock, historique).
+        ${linkedProduct ? "" : '<br><strong style="color:#DC2626">Désactivé : aucun produit du catalogue n\'est lié à cette ligne.</strong>'}
+      </p>
+      <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Nouveau nom</label>
+      <input type="text" id="dc-edit-rename-input" value="${esc(linkedProduct ? linkedProduct.name : it.product_name)}"
+             ${linkedProduct ? "" : "disabled"}
+             style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);margin-bottom:14px"/>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button class="btn btn-outline" onclick="closeModal()">Annuler</button>
+        <button class="btn btn-primary" onclick="dcRenameProduct(${it.id})" ${linkedProduct ? "" : "disabled"}>Renommer dans le catalogue</button>
+      </div>
+    </div>
+
+    <div id="dc-edit-pane-reassign" class="dc-edit-pane" style="display:none">
+      <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">
+        Lier cette ligne du BL à un autre produit existant. Le catalogue n'est pas modifié, seule cette ligne change.
+      </p>
+      <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Produit du catalogue</label>
+      <select id="dc-edit-reassign-select" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);margin-bottom:14px">
+        <option value="">— Choisir —</option>
+        ${productOptions}
+      </select>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button class="btn btn-outline" onclick="closeModal()">Annuler</button>
+        <button class="btn btn-primary" onclick="dcReassignItem(${it.id})">Réassocier cette ligne</button>
+      </div>
+    </div>
+
+    <div id="dc-edit-pane-create" class="dc-edit-pane" style="display:none">
+      <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">
+        Crée un nouveau produit dans le catalogue et l'associe à cette ligne du BL.
+      </p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+        <div>
+          <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Nom *</label>
+          <input type="text" id="dc-edit-new-name" value="${esc(it.product_name)}" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)"/>
+        </div>
+        <div>
+          <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Catégorie *</label>
+          <select id="dc-edit-new-cat" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)">
+            ${catOptions}
+          </select>
+        </div>
+        <div>
+          <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Unité</label>
+          <input type="text" id="dc-edit-new-unit" value="Bouteille" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)"/>
+        </div>
+        <div>
+          <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Prix d'achat HT (€)</label>
+          <input type="number" step="0.001" min="0" id="dc-edit-new-price" value="${it.unit_price_ht != null ? it.unit_price_ht : ''}" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)"/>
+        </div>
+        <div>
+          <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Volume (cl)</label>
+          <input type="number" step="1" min="0" id="dc-edit-new-vol" value="70" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)"/>
+        </div>
+        <div>
+          <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Seuil d'alerte</label>
+          <input type="number" step="1" min="0" id="dc-edit-new-alert" value="2" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)"/>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button class="btn btn-outline" onclick="closeModal()">Annuler</button>
+        <button class="btn btn-primary" onclick="dcCreateAndAssignProduct(${it.id})">Créer et associer</button>
+      </div>
+    </div>
+  `);
+}
+
+function _dcSwitchEditTab(tab) {
+  document.querySelectorAll(".dc-edit-tab").forEach(b => {
+    b.classList.toggle("dc-edit-tab-active", b.dataset.tab === tab);
+  });
+  document.querySelectorAll(".dc-edit-pane").forEach(p => {
+    p.style.display = p.id === `dc-edit-pane-${tab}` ? "" : "none";
+  });
+}
+
+async function dcRenameProduct(itemId) {
+  const it = __dcState.items.find(x => x.id === itemId);
+  if (!it || !it.product_id) return;
+  const input = document.getElementById("dc-edit-rename-input");
+  const newName = (input?.value || "").trim();
+  if (!newName) { alert("Le nom ne peut pas être vide."); return; }
+  const cur = (allProducts || []).find(p => p.id === it.product_id);
+  if (!cur) { alert("Produit du catalogue introuvable."); return; }
+  if (newName === cur.name) { closeModal(); return; }
+  if (!confirm(`Renommer "${cur.name}" en "${newName}" dans tout le catalogue ?`)) return;
+  try {
+    const payload = {
+      name: newName,
+      category: cur.category,
+      supplier_id: cur.supplier_id ?? null,
+      stock: cur.stock ?? 0,
+      unit: cur.unit ?? "Bouteille",
+      qty_per_pack: cur.qty_per_pack ?? 1,
+      volume_cl: cur.volume_cl ?? 70,
+      alert_threshold: cur.alert_threshold ?? 2,
+      purchase_price: cur.purchase_price ?? null,
+      sale_price_ttc: cur.sale_price_ttc ?? null,
+      is_estimated: !!cur.is_estimated,
+      barcode: cur.barcode ?? "",
+      vat_rate: cur.vat_rate ?? 0.20,
+    };
+    await api(`/api/products/${it.product_id}`, {
+      method: "PUT", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify(payload),
+    });
+    allProducts = await api("/api/products");
+    __dcState.items.forEach(x => { if (x.product_id === it.product_id) x.product_name = newName; });
+    closeModal();
+    _renderManagerValidationRows();
+  } catch(e) { alert("Erreur : " + e.message); }
+}
+
+async function dcReassignItem(itemId) {
+  const sel = document.getElementById("dc-edit-reassign-select");
+  const pid = sel?.value ? parseInt(sel.value, 10) : null;
+  if (!pid) { alert("Choisissez un produit."); return; }
+  try {
+    const updated = await api(`/api/delivery-checks/${__dcState.id}/items/${itemId}`, {
+      method: "PATCH", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ product_id: pid }),
+    });
+    __dcState.items = updated.items.map(it => ({ ...it }));
+    closeModal();
+    _renderManagerValidationRows();
+  } catch(e) { alert("Erreur : " + e.message); }
+}
+
+async function dcCreateAndAssignProduct(itemId) {
+  const name  = (document.getElementById("dc-edit-new-name")?.value || "").trim();
+  const cat   = document.getElementById("dc-edit-new-cat")?.value || "";
+  const unit  = (document.getElementById("dc-edit-new-unit")?.value || "Bouteille").trim();
+  const price = parseFloat(document.getElementById("dc-edit-new-price")?.value || "");
+  const vol   = parseFloat(document.getElementById("dc-edit-new-vol")?.value || "70");
+  const alert_threshold = parseFloat(document.getElementById("dc-edit-new-alert")?.value || "2");
+  if (!name) { alert("Nom obligatoire."); return; }
+  if (!cat)  { alert("Catégorie obligatoire."); return; }
+  try {
+    const newProd = await api("/api/products", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({
+        name, category: cat, unit,
+        purchase_price: isNaN(price) ? null : price,
+        volume_cl: isNaN(vol) ? 70 : vol,
+        alert_threshold: isNaN(alert_threshold) ? 2 : alert_threshold,
+        stock: 0, qty_per_pack: 1, vat_rate: 0.20,
+      }),
+    });
+    const updated = await api(`/api/delivery-checks/${__dcState.id}/items/${itemId}`, {
+      method: "PATCH", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ product_id: newProd.id, product_name: newProd.name }),
+    });
+    allProducts = await api("/api/products");
+    __dcState.items = updated.items.map(it => ({ ...it }));
+    closeModal();
+    _renderManagerValidationRows();
+  } catch(e) { alert("Erreur : " + e.message); }
+}
 
 async function validateDeliveryCheck(partial = false) {
   const name = prompt("Votre nom (pour traçabilité) :", userName || "Direction");
