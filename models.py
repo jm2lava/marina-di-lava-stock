@@ -371,7 +371,8 @@ class Staff(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, nullable=False)       # "Jean", "Marie", "Lucas"...
     slug = Column(String, unique=True, nullable=False)  # pour avatar: "jean"
-    pin = Column(String, nullable=False)        # 4-8 chiffres (stocké brut, usage restaurant)
+    pin = Column(String, default="")            # legacy : ancien stockage en clair, vidé à la 1ère connexion réussie après migration
+    pin_hash = Column(String, default="")       # bcrypt hash du PIN, source de vérité depuis 2026-05-04
     role = Column(String, default="service", nullable=False)  # "service" | "manager"
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)

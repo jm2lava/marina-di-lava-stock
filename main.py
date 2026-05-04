@@ -154,6 +154,33 @@ with engine.connect() as _conn:
         _conn.commit()
     except Exception:
         pass
+    # pin_hash sur staff (bcrypt) — voir _verify_staff_pin
+    try:
+        _conn.execute(_text("ALTER TABLE staff ADD COLUMN pin_hash TEXT DEFAULT ''"))
+        _conn.commit()
+    except Exception:
+        pass
+    # Migration : hash bcrypt des PINs encore en clair (idempotent — ne touche que ceux à
+    # pin_hash vide). Au prochain backup, plus aucun PIN clair n'est exporté.
+    try:
+        import bcrypt as _bcrypt
+        rows = list(_conn.execute(_text(
+            "SELECT id, pin FROM staff WHERE (pin_hash IS NULL OR pin_hash = '') AND pin IS NOT NULL AND pin != ''"
+        )))
+        for row in rows:
+            sid, plain = row[0], row[1]
+            if not plain:
+                continue
+            h = _bcrypt.hashpw(str(plain).encode("utf-8"), _bcrypt.gensalt()).decode("utf-8")
+            _conn.execute(
+                _text("UPDATE staff SET pin_hash = :h, pin = '' WHERE id = :sid"),
+                {"h": h, "sid": sid},
+            )
+        if rows:
+            _conn.commit()
+            print(f"[staff PIN migration] hashed {len(rows)} legacy PIN(s) with bcrypt")
+    except Exception as _e:
+        print(f"[staff PIN migration] skipped : {_e}")
     # end_date / start_time / end_time sur events
     for _col, _ddl in [
         ("end_date",   "ALTER TABLE events ADD COLUMN end_date DATETIME"),
@@ -588,9 +615,13 @@ def _build_backup_zip() -> tuple:
                  for a in db.query(ServiceAlert).all()]
             ))
             # ── 23. staff ───────────────────────────────────────────────
+            # NOTE sécurité : on N'EXPORTE PAS le pin en clair (champ legacy, vidé à la
+            # 1ère connexion réussie). On exporte seulement pin_hash (bcrypt) pour que
+            # le restore conserve l'auth fonctionnelle. Une PIN à 4 chiffres reste
+            # brute-forçable même hashée — gardez vos backups confidentiels.
             zf.writestr("staff.csv", _csv(
-                ["id","name","slug","pin","role","is_active","created_at"],
-                [[s.id, s.name, s.slug, s.pin, s.role, bool(s.is_active), _iso(s.created_at)]
+                ["id","name","slug","pin_hash","role","is_active","created_at"],
+                [[s.id, s.name, s.slug, s.pin_hash or "", s.role, bool(s.is_active), _iso(s.created_at)]
                  for s in db.query(Staff).all()]
             ))
             # ── 24. deposits (consignes futs/CO2/caisses) ───────────────
@@ -1479,6 +1510,54 @@ class ServiceLoginIn(BaseModel):
     staff_id: Optional[int] = None
 
 
+def _hash_pin(pin_str: str) -> str:
+    """Retourne un hash bcrypt du PIN (utilisé pour stockage en base)."""
+    import bcrypt as _bcrypt
+    return _bcrypt.hashpw((pin_str or "").encode("utf-8"), _bcrypt.gensalt()).decode("utf-8")
+
+
+def _verify_staff_pin(staff: Staff, pin_input: str, db: Session) -> bool:
+    """
+    Vérifie le PIN d'un Staff. Si le staff a déjà un pin_hash bcrypt → compare contre.
+    Sinon (compte legacy avec pin en clair), compare en clair, et si OK migre
+    immédiatement vers pin_hash + vide le pin clair (lazy migration sans verrouiller).
+
+    Cette fonction est rétrocompatible : elle marche que le compte ait été migré ou pas.
+    Tous les comptes Staff seront migrés au fil des connexions normales.
+    """
+    pin_input = (pin_input or "").strip()
+    if not pin_input or not staff:
+        return False
+    import bcrypt as _bcrypt
+    if staff.pin_hash:
+        try:
+            return _bcrypt.checkpw(pin_input.encode("utf-8"), staff.pin_hash.encode("utf-8"))
+        except Exception:
+            return False
+    if staff.pin and pin_input == staff.pin:
+        # Migration lazy : on a vérifié le PIN clair, on le hash maintenant et on vide le clair
+        try:
+            staff.pin_hash = _hash_pin(pin_input)
+            staff.pin = ""
+            db.commit()
+        except Exception:
+            db.rollback()
+        return True
+    return False
+
+
+def _find_staff_by_pin(pin_input: str, role: Optional[str], db: Session) -> Optional[Staff]:
+    """Cherche un Staff actif (optionnellement filtré par role) dont le PIN matche.
+    Itère en Python — on ne peut pas filtrer SQL sur un hash bcrypt."""
+    q = db.query(Staff).filter(Staff.is_active == True)
+    if role:
+        q = q.filter(Staff.role == role)
+    for s in q.all():
+        if _verify_staff_pin(s, pin_input, db):
+            return s
+    return None
+
+
 @app.get("/api/staff/public")
 def list_staff_public(db: Session = Depends(get_db)):
     """Liste publique (sans PIN) pour l'écran de login service — uniquement rôle service."""
@@ -1513,7 +1592,7 @@ def auth_service(body: ServiceLoginIn = None, db: Session = Depends(get_db)):
         raise HTTPException(400, detail="Choisissez votre nom et entrez votre PIN.")
 
     staff = db.query(Staff).get(body.staff_id)
-    if not staff or not staff.is_active or staff.pin != body.pin:
+    if not staff or not staff.is_active or not _verify_staff_pin(staff, body.pin, db):
         raise HTTPException(401, detail="PIN incorrect.")
 
     token = secrets.token_urlsafe(32)
@@ -1556,9 +1635,13 @@ def _require_manager_session(request: Request):
 def list_staff(request: Request, db: Session = Depends(get_db)):
     _require_manager_session(request)
     rows = db.query(Staff).order_by(Staff.is_active.desc(), Staff.role.desc(), Staff.name).all()
+    # NOTE : on n'expose plus le PIN. Pour le modifier, le manager retape un nouveau PIN
+    # via PUT /api/staff/{sid} (qui le hash). Le pin clair vit en base uniquement
+    # pour les comptes pas encore migrés ; il est vidé à la 1ère connexion réussie.
     return [
         {
-            "id": s.id, "name": s.name, "slug": s.slug, "pin": s.pin,
+            "id": s.id, "name": s.name, "slug": s.slug,
+            "has_pin": bool(s.pin or s.pin_hash),
             "role": s.role or "service",
             "is_active": bool(s.is_active),
             "created_at": s.created_at.strftime("%d/%m/%Y %H:%M") if s.created_at else "",
@@ -1584,11 +1667,12 @@ def create_staff(body: StaffIn, request: Request, db: Session = Depends(get_db))
         slug = f"{base_slug}{i}"
         i += 1
     role = "manager" if (body.role or "").lower() == "manager" else "service"
-    s = Staff(name=name, slug=slug, pin=pin, role=role, is_active=bool(body.is_active))
+    # PIN hashé bcrypt directement, jamais stocké en clair pour les nouveaux comptes
+    s = Staff(name=name, slug=slug, pin="", pin_hash=_hash_pin(pin), role=role, is_active=bool(body.is_active))
     db.add(s)
     db.commit()
     db.refresh(s)
-    return {"id": s.id, "name": s.name, "slug": s.slug, "pin": s.pin, "role": s.role, "is_active": s.is_active}
+    return {"id": s.id, "name": s.name, "slug": s.slug, "role": s.role, "is_active": s.is_active}
 
 
 @app.put("/api/staff/{sid}")
@@ -1603,7 +1687,9 @@ def update_staff(sid: int, body: StaffIn, request: Request, db: Session = Depend
         pin = body.pin.strip()
         if not pin.isdigit() or not (3 <= len(pin) <= 8):
             raise HTTPException(400, detail="PIN : 3 à 8 chiffres.")
-        s.pin = pin
+        # Hash bcrypt + vide le pin clair (cohérence : aucun PIN clair en base)
+        s.pin = ""
+        s.pin_hash = _hash_pin(pin)
     if body.is_active is not None:
         s.is_active = bool(body.is_active)
     if body.role and body.role.lower() in ("service", "manager"):
@@ -1644,13 +1730,10 @@ def auth_pin(body: PinIn, request: Request, db: Session = Depends(get_db)):
         direction_users[legacy_pin] = {"name": "Direction", "slug": "direction"}
 
     user = direction_users.get(body.pin)
-    # Fallback : chercher un Staff role=manager avec ce PIN
+    # Fallback : chercher un Staff role=manager dont le PIN matche (vérification bcrypt
+    # via _verify_staff_pin — supporte les comptes legacy avec pin clair, migration auto)
     if not user:
-        db_mgr = (
-            db.query(Staff)
-              .filter(Staff.is_active == True, Staff.role == "manager", Staff.pin == body.pin)
-              .first()
-        )
+        db_mgr = _find_staff_by_pin(body.pin, role="manager", db=db)
         if db_mgr:
             user = {"name": db_mgr.name, "slug": db_mgr.slug}
     if user:

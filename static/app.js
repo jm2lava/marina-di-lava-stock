@@ -6304,7 +6304,7 @@ async function loadStaff() {
           <tr>
             <td data-label="Nom"><strong>${esc(s.name)}</strong></td>
             <td data-label="Rôle">${rolePill}</td>
-            <td data-label="PIN" style="font-family:monospace;letter-spacing:2px"><strong>${esc(s.pin)}</strong></td>
+            <td data-label="PIN" style="font-family:monospace;color:var(--text-muted);font-size:13px">${s.has_pin ? "•••• (chiffré)" : "—"}</td>
             <td data-label="Statut">
               ${s.is_active
                 ? '<span class="marge-pill marge-ok">Actif</span>'
