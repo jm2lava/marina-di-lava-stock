@@ -1681,6 +1681,43 @@ def auth_pin(body: PinIn, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(401, f"Code PIN incorrect — {remaining} tentative(s) restante(s)")
 
 
+def _validate_image_or_pdf(content: bytes, declared_mime: str) -> str:
+    """
+    Vérifie que `content` est réellement une image (JPEG/PNG/WebP/GIF) ou un PDF
+    en regardant les magic bytes et en tentant un open PIL pour les images.
+    Retourne le mime-type DÉTECTÉ (à utiliser à la place du `Content-Type` client,
+    qui n'est pas digne de confiance — un attaquant peut uploader du HTML/SVG/JS
+    en se faisant passer pour `image/jpeg`).
+    Lève HTTPException 400 si le contenu n'est ni une image valide ni un PDF.
+    """
+    if not content or len(content) < 8:
+        raise HTTPException(400, "Fichier vide ou tronqué.")
+    head = content[:16]
+    # PDF
+    if head.startswith(b"%PDF"):
+        return "application/pdf"
+    # Magic bytes images
+    if head.startswith(b"\xff\xd8\xff"):
+        magic_mime = "image/jpeg"
+    elif head.startswith(b"\x89PNG\r\n\x1a\n"):
+        magic_mime = "image/png"
+    elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        magic_mime = "image/webp"
+    elif head.startswith(b"GIF87a") or head.startswith(b"GIF89a"):
+        magic_mime = "image/gif"
+    else:
+        raise HTTPException(400, "Format non supporté. Joins une photo (JPEG/PNG/WebP/GIF/HEIC) ou un PDF.")
+    # Sanity check: PIL doit pouvoir ouvrir l'image
+    try:
+        import io as _io
+        from PIL import Image as _Image
+        img = _Image.open(_io.BytesIO(content))
+        img.verify()
+    except Exception:
+        raise HTTPException(400, "Image corrompue ou format non reconnu.")
+    return magic_mime
+
+
 def _apply_exif_orientation(content: bytes, content_type: str) -> tuple[bytes, str]:
     """
     Réoriente une image selon ses données EXIF (photos iPhone portrait/paysage).
@@ -1718,12 +1755,13 @@ async def upload_avatar(file: UploadFile = File(...), request: Request = None, d
     if len(content) > 5 * 1024 * 1024:
         raise HTTPException(400, detail="Image trop grande (max 5 Mo)")
 
-    slug = user_name.lower().replace("-", "").replace(" ", "")
-    ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename and "." in file.filename else "jpg"
-    media_map = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
-    media_type = media_map.get(ext, "image/jpeg")
+    # Détecte le mime depuis les magic bytes (l'avatar doit être une image, pas un PDF)
+    media_type = _validate_image_or_pdf(content, file.content_type or "")
+    if media_type == "application/pdf":
+        raise HTTPException(400, detail="L'avatar doit être une image (pas un PDF).")
 
-    # Réoriente l'avatar selon EXIF (iPhone) — pas pour les PDF (impossible ici)
+    slug = user_name.lower().replace("-", "").replace(" ", "")
+    # Réoriente l'avatar selon EXIF (iPhone)
     content, media_type = _apply_exif_orientation(content, media_type)
 
     b64 = base64.standard_b64encode(content).decode("utf-8")
@@ -3109,11 +3147,9 @@ async def upload_deposit_return_photo(did: int, file: UploadFile = File(...), db
     content = await file.read()
     if len(content) > 5 * 1024 * 1024:
         raise HTTPException(400, "Fichier trop gros (max 5 MB).")
-    ext_map = {"jpg":"image/jpeg","jpeg":"image/jpeg","png":"image/png","webp":"image/webp",
-               "heic":"image/jpeg","gif":"image/gif","pdf":"application/pdf"}
-    fname = (file.filename or "").lower()
-    ext = fname.rsplit(".", 1)[-1] if "." in fname else "jpg"
-    media_type = file.content_type or ext_map.get(ext, "image/jpeg")
+    # Détecte le mime depuis les magic bytes (ne PAS faire confiance au Content-Type
+    # client : un attaquant peut uploader du HTML/SVG en se faisant passer pour image).
+    media_type = _validate_image_or_pdf(content, file.content_type or "")
     content, media_type = _apply_exif_orientation(content, media_type)
     d.return_proof = base64.standard_b64encode(content).decode("utf-8")
     d.return_proof_type = media_type
@@ -3169,15 +3205,9 @@ async def upload_bl_photo(cid: int, file: UploadFile = File(...), db: Session = 
     content = await file.read()
     if len(content) > 5 * 1024 * 1024:   # 5 MB max
         raise HTTPException(400, "Fichier trop gros (max 5 MB).")
-    ext_map = {
-        "jpg": "image/jpeg", "jpeg": "image/jpeg",
-        "png": "image/png", "webp": "image/webp",
-        "heic": "image/jpeg", "gif": "image/gif",
-        "pdf": "application/pdf",
-    }
-    fname = (file.filename or "").lower()
-    ext = fname.rsplit(".", 1)[-1] if "." in fname else "jpg"
-    media_type = file.content_type or ext_map.get(ext, "image/jpeg")
+    # Détecte le mime depuis les magic bytes (ne PAS faire confiance au Content-Type
+    # client : un attaquant peut uploader du HTML/SVG en se faisant passer pour image).
+    media_type = _validate_image_or_pdf(content, file.content_type or "")
     # Réoriente la photo selon EXIF (iPhone) — bypass pour PDF
     content, media_type = _apply_exif_orientation(content, media_type)
     c.bl_photo = base64.standard_b64encode(content).decode("utf-8")
