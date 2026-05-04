@@ -1846,7 +1846,7 @@ async function loadServiceAlertsInAlertsView() {
 
 async function saAckAlertFromAlertsView(id) {
   try {
-    await api(`/api/service-alerts/${id}/acknowledge`, { method: "PUT" });
+    await api(`/api/service-alerts/${id}`, { method: "PATCH" });
     loadServiceAlertsInAlertsView();
     updateAlertBadge && updateAlertBadge();
   } catch(e) { alert("Erreur : " + e.message); }
@@ -8290,12 +8290,19 @@ async function saCommanderGroup(supplierName) {
   const supp = suppliers.find(s => s.name === supplierName);
   if (!supp) { showToast("Fournisseur introuvable"); return; }
 
-  // Marquer les alertes comme "ordered"
+  // Marquer les alertes du fournisseur comme "ordered" (jump direct, peu importe l'état actuel)
   const openAlerts = await api("/api/service-alerts?status=open");
   const toOrder = openAlerts.filter(a => a.supplier_name === supplierName);
   for (const a of toOrder) {
-    await api(`/api/service-alerts/${a.id}`, { method: "PATCH", headers: {"Content-Type":"application/json"}, body: JSON.stringify({}) }).catch(() => {});
-    await api(`/api/service-alerts/${a.id}`, { method: "PATCH", headers: {"Content-Type":"application/json"}, body: JSON.stringify({}) }).catch(() => {});
+    try {
+      await api(`/api/service-alerts/${a.id}`, {
+        method: "PATCH",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ target_status: "ordered" }),
+      });
+    } catch (e) {
+      console.warn(`Échec mise à jour alerte ${a.id}:`, e.message);
+    }
   }
 
   switchView("orders");
