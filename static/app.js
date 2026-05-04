@@ -7067,6 +7067,7 @@ async function submitServerCounts() {
 }
 
 let __dcState = null;
+let __dcConsignes = [];
 
 // ─────────── DIRECTION : écran de choix "comment traiter" ────────────────
 function openDeliveryActionChoice(cid, supplierName, blRef) {
@@ -7294,6 +7295,7 @@ async function openManagerValidationForm(cid) {
     bl_reference: c.bl_reference || "",
     items: c.items.map(it => ({ ...it })),
   };
+  __dcConsignes = Array.isArray(c.detected_consignes) ? c.detected_consignes : [];
   const app = document.getElementById("app");
   app.innerHTML = `<div class="dc-wrap">
     <div class="dc-count-header">
@@ -7344,6 +7346,29 @@ async function openManagerValidationForm(cid) {
             .map(p => `<option value="${p.id}">${esc(p.name)} (${esc(p.unit)})</option>`).join("")}
         </select>
         <button class="btn btn-outline btn-sm" onclick="addItemToDc(${c.id})">+ Ajouter</button>
+      </div>
+    </div>` : ""}
+    ${(c.status !== "validated" && __dcConsignes.length) ? `
+    <div id="dc-consignes-block" data-count="${__dcConsignes.length}" style="margin-top:18px;padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--surface)">
+      <h4 style="margin:0 0 4px">🛢 Consignes détectées sur la photo BL</h4>
+      <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">
+        Elles seront créées dans l'onglet Consignes lors de la validation. Décoche celles à exclure.
+      </p>
+      <div class="table-wrap">
+        <table style="width:100%">
+          <thead><tr><th></th><th>Contenant</th><th>Type</th><th>Qté</th><th>P.U. (€)</th><th>Total</th></tr></thead>
+          <tbody>
+            ${__dcConsignes.map((cc, i) => `
+              <tr>
+                <td style="text-align:center"><input type="checkbox" id="dc-dep-keep-${i}" checked/></td>
+                <td><input type="text" id="dc-dep-label-${i}" value="${esc(cc.container_label||'')}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:3px 6px"/></td>
+                <td>${cc.is_return ? '<span style="color:#15803D;font-weight:700">↩ Reprise</span>' : '<span style="color:#991B1B;font-weight:700">🛢 Consigne</span>'}</td>
+                <td><input type="number" id="dc-dep-qty-${i}" min="1" step="1" value="${cc.quantity||1}" style="width:60px;border:1px solid var(--border);border-radius:4px;padding:3px 6px"/></td>
+                <td><input type="number" id="dc-dep-pu-${i}" min="0" step="0.01" value="${cc.unit_amount||0}" style="width:80px;border:1px solid var(--border);border-radius:4px;padding:3px 6px"/></td>
+                <td style="font-weight:700">€${((cc.quantity||0)*(cc.unit_amount||0)).toFixed(2)}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
       </div>
     </div>` : ""}
     <div class="dc-count-footer" style="gap:10px">
@@ -7447,7 +7472,9 @@ async function uploadBlPhoto(cid, file) {
       body: fd,
     });
     if (!r.ok) throw new Error((await r.json().catch(()=>({detail:r.statusText}))).detail);
-    alert("✓ Photo jointe au contrôle");
+    const data = await r.json().catch(() => ({}));
+    const nDep = (data.detected_consignes || []).length;
+    alert("✓ Photo jointe au contrôle" + (nDep ? `\n🛢 ${nDep} consigne(s) détectée(s) — vérifie-les en bas de page avant de valider.` : ""));
     openManagerValidationForm(cid);   // recharger pour rafraîchir l'UI
   } catch(e) { alert("Erreur : " + e.message); }
 }
@@ -7750,6 +7777,23 @@ async function validateDeliveryCheck(partial = false) {
         })),
       }),
     });
+    // Collecte des consignes confirmées (cases cochées dans le bloc Consignes)
+    const consignes = [];
+    const block = document.getElementById("dc-consignes-block");
+    if (block) {
+      const count = parseInt(block.dataset.count || "0", 10);
+      for (let i = 0; i < count; i++) {
+        const keep = document.getElementById(`dc-dep-keep-${i}`)?.checked;
+        if (!keep) continue;
+        const orig = (__dcConsignes || [])[i] || {};
+        consignes.push({
+          container_label: document.getElementById(`dc-dep-label-${i}`)?.value || orig.container_label || "",
+          quantity:        parseInt(document.getElementById(`dc-dep-qty-${i}`)?.value || "0", 10) || 0,
+          unit_amount:     parseFloat(document.getElementById(`dc-dep-pu-${i}`)?.value || "0") || 0,
+          is_return:       !!orig.is_return,
+        });
+      }
+    }
     // Puis valider
     const res = await api(`/api/delivery-checks/${__dcState.id}/validate`, {
       method: "POST", headers: {"Content-Type":"application/json"},
@@ -7757,11 +7801,15 @@ async function validateDeliveryCheck(partial = false) {
         validated_by: name,
         partial: !!partial,
         overrides: __dcState.items.map(it => ({ item_id: it.id, qty_validated: it.qty_validated })),
+        consignes,
       }),
     });
-    alert(partial
+    const depMsg = (res.deposits_created && res.deposits_created.length)
+      ? `\n🛢 ${res.deposits_created.length} consigne(s) créée(s) automatiquement.`
+      : "";
+    alert((partial
       ? "📦 Validation partielle enregistrée. Le contrôle reste ouvert pour la suite de la livraison."
-      : "✅ Contrôle validé. Stock mis à jour.");
+      : "✅ Contrôle validé. Stock mis à jour.") + depMsg);
     allProducts = await api("/api/produits");
     updateAlertBadge();
     switchView("delivery_check");

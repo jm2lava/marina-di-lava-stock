@@ -93,6 +93,12 @@ with engine.connect() as _conn:
         _conn.commit()
     except Exception:
         pass
+    # detected_consignes sur delivery_checks (JSON des consignes détectées par LLM sur la photo BL)
+    try:
+        _conn.execute(_text("ALTER TABLE delivery_checks ADD COLUMN detected_consignes TEXT DEFAULT ''"))
+        _conn.commit()
+    except Exception:
+        pass
     # skipped_count sur delivery_checks (validation BL sans comptage serveur)
     try:
         _conn.execute(_text("ALTER TABLE delivery_checks ADD COLUMN skipped_count INTEGER DEFAULT 0"))
@@ -2316,6 +2322,7 @@ class DeliveryCheckValidateIn(BaseModel):
     overrides: Optional[List[dict]] = None  # [{item_id, qty_validated, notes}]
     apply_prices: bool = True   # mettre à jour Product.purchase_price depuis unit_price_ht
     partial: bool = False        # validation partielle : le reste arrivera plus tard
+    consignes: Optional[List[dict]] = None  # [{container_label, quantity, unit_amount, is_return}]
 
 
 class DeliveryCheckValidateBlOnlyIn(BaseModel):
@@ -2350,6 +2357,7 @@ def _delivery_check_dict(c: DeliveryCheck, for_role: str = "manager") -> dict:
         "skipped_count": bool(c.skipped_count),
         "has_photo":     bool(c.bl_photo),
         "photo_type":    c.bl_photo_type or "",
+        "detected_consignes": (json.loads(c.detected_consignes) if c.detected_consignes else []),
         "created_at":    c.created_at.isoformat() + "Z" if c.created_at else None,
         "counted_at":    c.counted_at.isoformat() + "Z" if c.counted_at else None,
         "validated_at":  c.validated_at.isoformat() + "Z" if c.validated_at else None,
@@ -2622,13 +2630,46 @@ def validate_delivery_check(cid: int, body: DeliveryCheckValidateIn, db: Session
             elif c.status == "partial" and order.status != "partial":
                 order.status = "partial"
 
+    # Création des consignes confirmées par la direction (pattern identique au flux Import — main.py:5814)
+    deposits_created = []
+    if body.consignes and c.supplier_id:
+        for cc in body.consignes:
+            try:
+                label = (cc.get("container_label") or "").strip()
+                qty   = int(cc.get("quantity") or 0)
+                amt   = float(cc.get("unit_amount") or 0)
+                is_ret = bool(cc.get("is_return", False))
+            except (TypeError, ValueError):
+                continue
+            if not label or qty <= 0 or amt <= 0:
+                continue
+            d = Deposit(
+                supplier_id=c.supplier_id,
+                container_label=label,
+                quantity=qty,
+                unit_amount=amt,
+                returned_quantity=qty if is_ret else 0,
+                returned_at=(datetime.utcnow() if is_ret else None),
+                notes=f"Auto depuis Contrôle livraison #{c.id}"
+                      + (f" — BL {c.bl_reference}" if c.bl_reference else ""),
+            )
+            db.add(d)
+            deposits_created.append({
+                "container_label": label, "quantity": qty,
+                "unit_amount": amt, "is_return": is_ret,
+            })
+
     log_event(
         db, "livraison",
-        f"Contrôle livraison validé — {c.supplier.name if c.supplier else ''} ({len(applied)} produits)",
-        {"delivery_check_id": c.id, "bl_reference": c.bl_reference, "items": applied},
+        f"Contrôle livraison validé — {c.supplier.name if c.supplier else ''} ({len(applied)} produits"
+            + (f", {len(deposits_created)} consigne(s)" if deposits_created else "") + ")",
+        {"delivery_check_id": c.id, "bl_reference": c.bl_reference, "items": applied,
+         "deposits_created": deposits_created},
     )
     db.commit()
-    return _delivery_check_dict(c, for_role="manager")
+    out = _delivery_check_dict(c, for_role="manager")
+    out["deposits_created"] = deposits_created
+    return out
 
 
 @app.post("/api/delivery-checks/{cid}/validate-bl-only")
@@ -3113,8 +3154,15 @@ async def upload_bl_photo(cid: int, file: UploadFile = File(...), db: Session = 
     content, media_type = _apply_exif_orientation(content, media_type)
     c.bl_photo = base64.standard_b64encode(content).decode("utf-8")
     c.bl_photo_type = media_type
+    # Extraction LLM des consignes depuis la photo (best-effort, n'échoue pas l'upload)
+    detected = []
+    try:
+        detected = _extract_consignes_llm(content, media_type=media_type) or []
+    except Exception:
+        detected = []
+    c.detected_consignes = json.dumps(detected, ensure_ascii=False)
     db.commit()
-    return {"ok": True, "has_photo": True, "photo_type": media_type}
+    return {"ok": True, "has_photo": True, "photo_type": media_type, "detected_consignes": detected}
 
 
 @app.get("/api/delivery-checks/{cid}/photo")
@@ -3138,6 +3186,7 @@ def delete_bl_photo(cid: int, db: Session = Depends(get_db)):
         raise HTTPException(404)
     c.bl_photo = ""
     c.bl_photo_type = ""
+    c.detected_consignes = ""
     db.commit()
     return {"ok": True}
 
