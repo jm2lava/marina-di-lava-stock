@@ -3796,7 +3796,7 @@ def manual_movement(body: ManualMovementIn, db: Session = Depends(get_db)):
     if not p:
         raise HTTPException(404)
     old = p.stock
-    p.stock += body.quantity
+    p.stock = max(0.0, (p.stock or 0) + body.quantity)
     db.commit()
     data = {"product_id": p.id, "product": p.name, "old_stock": old, "new_stock": p.stock,
             "quantity": body.quantity, "note": body.note or ""}
@@ -4519,7 +4519,7 @@ async def import_cashpad(
                     if p and p.volume_cl and ing.dose_cl:
                         total_vol = p.volume_cl
                         deduct = (ing.dose_cl / total_vol) * qty_sold
-                        p.stock = p.stock - deduct
+                        p.stock = max(0.0, (p.stock or 0) - deduct)
                         deductions.append({
                             "product": p.name,
                             "deducted": round(deduct, 4),
@@ -4547,7 +4547,7 @@ async def import_cashpad(
             if p and p.volume_cl and mapping.dose_cl:
                 total_vol = p.volume_cl
                 deduct = (mapping.dose_cl / total_vol) * qty_sold
-                p.stock = p.stock - deduct
+                p.stock = max(0.0, (p.stock or 0) - deduct)
                 deductions.append({
                     "product": p.name,
                     "deducted": round(deduct, 4),
@@ -5796,7 +5796,7 @@ def _confirm_delivery_inner(body: DeliveryConfirmIn, db: Session):
             if actual_qty < 0:
                 is_avoir = True
             old_price = p.purchase_price
-            p.stock = round(p.stock + actual_qty, 4)
+            p.stock = max(0.0, round((p.stock or 0) + actual_qty, 4))
             # Ne met à jour le prix que pour les entrées de stock (livraisons)
             if prix is not None and prix > 0 and actual_qty > 0:
                 record_price_change(
@@ -5975,7 +5975,7 @@ def delete_import_line(import_id: int, product_id: int, db: Session = Depends(ge
 
     p = db.query(Product).get(product_id)
     if p:
-        p.stock = round(p.stock - line['added'], 3)
+        p.stock = max(0.0, round((p.stock or 0) - line['added'], 3))
         old_price = line.get('old_price')
         if old_price is not None:
             p.purchase_price = old_price
@@ -6014,7 +6014,7 @@ def update_import_line(import_id: int, product_id: int, body: ImportLineIn, db: 
 
     p = db.query(Product).get(product_id)
     if p:
-        p.stock = round(p.stock + delta, 3)
+        p.stock = max(0.0, round((p.stock or 0) + delta, 3))
         if body.new_price is not None:
             p.purchase_price = body.new_price
             p.is_estimated = False
@@ -6066,7 +6066,7 @@ def annuler_import(import_id: int, db: Session = Depends(get_db)):
         p = db.query(Product).get(item.get('product_id'))
         if not p:
             continue
-        p.stock = round(p.stock - item['added'], 3)
+        p.stock = max(0.0, round((p.stock or 0) - item['added'], 3))
         old_price = item.get('old_price')
         if old_price is not None:
             p.purchase_price = old_price
@@ -6759,7 +6759,7 @@ def submit_inventory(body: InventoryCountIn, db: Session = Depends(get_db)):
             staff_name=body.staff_name,
         )
         db.add(sess)
-        p.stock = actual
+        p.stock = max(0.0, actual)
         result = {
             "product": p.name,
             "theoretical": round(theoretical, 3),
@@ -7141,7 +7141,7 @@ def flash_correct_product(control_id: int, product_id: int, body: FlashCorrectIn
         target["actual"] = new_stock
         target["diff"] = round(new_stock - target["theoretical"], 3)
     diff = round(new_stock - old_stock, 3)
-    p.stock = new_stock
+    p.stock = max(0.0, new_stock or 0)
 
     # Marquer comme corrigé dans le rapport
     target["corrected"] = True
@@ -7854,7 +7854,7 @@ def submit_daily_control(body: DailyControlIn, request: Request, db: Session = D
         )
         db.add(inv)
         # On met aussi le stock à jour (cohérent avec Inventaire Flash)
-        p.stock = actual
+        p.stock = max(0.0, actual)
 
         price = float(p.purchase_price or 0)
         diff_value = round(diff * price, 2)
