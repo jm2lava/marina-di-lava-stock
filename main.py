@@ -437,10 +437,13 @@ def _build_backup_zip() -> tuple:
             zf.writestr("products.csv", _csv(
                 ["id","name","category","supplier_id","stock","unit","qty_per_pack",
                  "volume_cl","alert_threshold","purchase_price","sale_price_ttc",
-                 "is_estimated","barcode","archived","vat_rate","created_at","updated_at"],
+                 "is_estimated","barcode","archived","vat_rate",
+                 "purchase_vat_rate","sale_vat_rate_takeaway",
+                 "created_at","updated_at"],
                 [[p.id, p.name, p.category, p.supplier_id, p.stock, p.unit, p.qty_per_pack,
                   p.volume_cl, p.alert_threshold, p.purchase_price, p.sale_price_ttc,
                   bool(p.is_estimated), p.barcode, bool(p.archived), p.vat_rate,
+                  p.purchase_vat_rate, p.sale_vat_rate_takeaway,
                   _iso(p.created_at), _iso(p.updated_at)]
                  for p in db.query(Product).all()]
             ))
@@ -526,9 +529,11 @@ def _build_backup_zip() -> tuple:
             # ── 15. delivery_checks (SANS bl_photo / bl_photo_type) ─────
             zf.writestr("delivery_checks.csv", _csv(
                 ["id","supplier_id","order_id","status","checked_by","validated_by",
-                 "bl_reference","notes","skipped_count","created_at","counted_at","validated_at"],
+                 "bl_reference","notes","skipped_count","detected_consignes",
+                 "created_at","counted_at","validated_at"],
                 [[c.id, c.supplier_id, c.order_id, c.status, c.checked_by,
                   c.validated_by, c.bl_reference, c.notes, bool(c.skipped_count),
+                  c.detected_consignes or "",
                   _iso(c.created_at), _iso(c.counted_at), _iso(c.validated_at)]
                  for c in db.query(DeliveryCheck).all()]
             ))
@@ -588,14 +593,26 @@ def _build_backup_zip() -> tuple:
                 [[s.id, s.name, s.slug, s.pin, s.role, bool(s.is_active), _iso(s.created_at)]
                  for s in db.query(Staff).all()]
             ))
+            # ── 24. deposits (consignes futs/CO2/caisses) ───────────────
+            # SANS return_proof / return_proof_type (photos de reçus, lourd)
+            zf.writestr("deposits.csv", _csv(
+                ["id","supplier_id","delivery_check_id","container_label",
+                 "quantity","unit_amount","returned_quantity","notes",
+                 "created_at","returned_at"],
+                [[d.id, d.supplier_id, d.delivery_check_id, d.container_label,
+                  d.quantity, d.unit_amount, d.returned_quantity, d.notes,
+                  _iso(d.created_at), _iso(d.returned_at)]
+                 for d in db.query(Deposit).all()]
+            ))
 
             # Métadonnées du backup (utiles pour le restore)
             import json as _json
             meta = {
-                "version": 2,
+                "version": 3,
                 "created_at": datetime.utcnow().isoformat(),
-                "tables": 23,
-                "excludes": ["bl_photo", "bl_photo_type", "avatar_*_data settings", "db_backups"],
+                "tables": 24,
+                "excludes": ["bl_photo", "bl_photo_type", "avatar_*_data settings",
+                             "db_backups", "deposit return_proof"],
             }
             zf.writestr("_meta.json", _json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"))
 
@@ -1136,6 +1153,7 @@ _BACKUP_TABLE_ORDER = [
     ("manual_losses.csv",         ManualLoss),
     ("service_alerts.csv",        ServiceAlert),
     ("staff.csv",                 Staff),
+    ("deposits.csv",              Deposit),
 ]
 
 
