@@ -8016,15 +8016,19 @@ async function submitAiDelivery() {
       });
     }
 
-    // 7) Attacher le fichier comme photo du BL
+    // 7) Attacher le BL comme photo du contrôle (déclenche aussi la détection consignes côté serveur).
+    // Pour multi-pages, on prend la dernière photo (les consignes sont typiquement en bas du BL).
     try {
-      const photoFd = new FormData();
-      photoFd.append("file", file);
-      await fetch(`/api/delivery-checks/${check.id}/photo`, {
-        method: "POST",
-        headers: authToken ? { "Authorization": `Bearer ${authToken}` } : {},
-        body: photoFd,
-      });
+      const photoFile = fileList[fileList.length - 1];
+      if (photoFile) {
+        const photoFd = new FormData();
+        photoFd.append("file", photoFile);
+        await fetch(`/api/delivery-checks/${check.id}/photo`, {
+          method: "POST",
+          headers: authToken ? { "Authorization": `Bearer ${authToken}` } : {},
+          body: photoFd,
+        });
+      }
     } catch(_) {} // non bloquant
 
     closeModal();
