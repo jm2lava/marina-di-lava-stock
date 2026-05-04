@@ -4915,19 +4915,23 @@ def _extract_consignes_llm(content_bytes, media_type="application/pdf"):
     is_pdf = (media_type == "application/pdf")
     prompt = """Tu analyses un bon de livraison fournisseur et tu dois extraire UNIQUEMENT les CONSIGNES (et déconsignes), pas les produits vendus.
 
-Une CONSIGNE est un montant facturé en garantie pour un contenant qui sera rendu (futs de bière, bouteilles CO2, caisses, palettes…). Sur le BL, ça apparaît typiquement dans une colonne "CONSIGNE" / "CONSIGN./DECONSIGN." avec un montant unitaire (P.U.) et un montant total.
+Une CONSIGNE est un montant facturé en garantie pour un contenant qui sera rendu (futs de bière, bouteilles CO2, caisses, palettes…). Sur le BL, ça apparaît typiquement dans une COLONNE DÉDIÉE intitulée "CONSIGN.", "CONSIGNE", "CONSIGN./DECONSIGN.", "P.U. CONSIGNE", ou similaire, avec un montant unitaire (P.U.) et/ou un montant total.
 
-Une DECONSIGNE est l'inverse : le fournisseur reprend des contenants déjà consignés et te crédite. Le montant est en NÉGATIF ou apparaît dans une ligne "DECONSIGNE".
+Une DECONSIGNE est l'inverse : le fournisseur reprend des contenants déjà consignés et te crédite. Le montant est en NÉGATIF, dans une colonne "DECONSIGN.", ou dans une ligne explicitement marquée "DECONSIGNE".
 
-RÈGLES :
-- Ne renvoie QUE les lignes de consigne/déconsigne, jamais les produits.
-- container_label : décris ce qui est consigné (ex: "Fût Pietra Ambre 20L", "Bouteille CO2 10kg", "Caisse 12 bouteilles").
-  Si le BL ne précise pas le contenant, déduis-le du produit associé (ex: produit "FUT PIETRA AMBRE 20L" + colonne consigne 30€ → "Fût Pietra Ambre 20L").
+MÉTHODE DE LECTURE OBLIGATOIRE — suis-la dans cet ordre :
+1. Identifie d'abord les en-têtes de colonnes du tableau de lignes (cherche "CONSIGN", "DECONSIGN", "P.U. CONSIGN", "MONTANT CONSIGN").
+2. Pour CHAQUE ligne du tableau, regarde la valeur dans la/les colonne(s) consigne. Si elle contient un nombre > 0 (ou < 0 pour déconsigne), c'est une consigne, point final. Le rapport entre ce nombre et le prix produit n'a AUCUNE importance — un fût peut avoir un prix de 75€ et une consigne de 30€, mais une bouteille CO2 peut avoir un prix de 90€ ET une consigne de 85€. Ne fais PAS de filtre par "le nombre semble trop proche du prix produit donc ce n'est probablement pas une consigne". CHAQUE ligne avec une valeur > 0 dans la colonne consigne est une consigne.
+3. Vérification finale : le BL contient souvent un récapitulatif en bas avec "TOTAL CONSIGNE" ou "CONSIGNE: XX,XX €". Calcule la somme de tes consignes extraites et compare. Si ta somme ≠ ce total, tu as raté une ligne — relis chaque ligne du tableau.
+
+RÈGLES de format :
+- Ne renvoie QUE les lignes de consigne/déconsigne, jamais les produits seuls.
+- container_label : décris ce qui est consigné (ex: "Fût Pietra Ambre 20L", "Bouteille CO2 10kg", "Caisse 12 bouteilles"). Si le BL ne précise pas le contenant dans la ligne consigne, déduis-le du produit associé sur la même ligne (ex: produit "FUT PIETRA AMBRE 20L" + colonne consigne P.U. 30€ → container_label "Fût Pietra Ambre 20L").
 - quantity : nombre de contenants consignés (positif). Pour une déconsigne, mets aussi un nombre positif et is_return=true.
 - unit_amount : montant unitaire en euros (positif).
 - is_return : false pour une consigne (montant débité), true pour une déconsigne (crédit / reprise).
 
-Si le BL ne mentionne aucune consigne, renvoie {"consignes":[]}.
+Si le BL ne mentionne strictement aucune colonne ni aucune valeur de consigne, renvoie {"consignes":[]}.
 
 Réponds UNIQUEMENT en JSON :
 {"consignes": [{"container_label":"Fût Pietra Ambre 20L","quantity":5,"unit_amount":30.00,"is_return":false}]}"""
