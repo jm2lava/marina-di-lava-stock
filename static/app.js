@@ -7068,6 +7068,7 @@ async function submitServerCounts() {
 
 let __dcState = null;
 let __dcConsignes = [];
+let __dcConsigneRowCount = 0;
 
 // ─────────── DIRECTION : écran de choix "comment traiter" ────────────────
 function openDeliveryActionChoice(cid, supplierName, blRef) {
@@ -7296,6 +7297,7 @@ async function openManagerValidationForm(cid) {
     items: c.items.map(it => ({ ...it })),
   };
   __dcConsignes = Array.isArray(c.detected_consignes) ? c.detected_consignes : [];
+  __dcConsigneRowCount = __dcConsignes.length;
   const app = document.getElementById("app");
   app.innerHTML = `<div class="dc-wrap">
     <div class="dc-count-header">
@@ -7348,16 +7350,20 @@ async function openManagerValidationForm(cid) {
         <button class="btn btn-outline btn-sm" onclick="addItemToDc(${c.id})">+ Ajouter</button>
       </div>
     </div>` : ""}
-    ${(c.status !== "validated" && __dcConsignes.length) ? `
-    <div id="dc-consignes-block" data-count="${__dcConsignes.length}" style="margin-top:18px;padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--surface)">
-      <h4 style="margin:0 0 4px">🛢 Consignes détectées sur la photo BL</h4>
+    ${c.status !== "validated" ? `
+    <div id="dc-consignes-block" style="margin-top:18px;padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--surface)">
+      <h4 style="margin:0 0 4px">🛢 Consignes pour cette livraison</h4>
       <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">
-        Elles seront créées dans l'onglet Consignes lors de la validation. Décoche celles à exclure.
+        ${__dcConsignes.length
+          ? `${__dcConsignes.length} consigne(s) détectée(s) automatiquement sur la photo BL. Vérifie / décoche celles à exclure. Ajoute manuellement celles que l'IA aurait ratées (ex : CO2).`
+          : (c.has_photo
+              ? `Aucune consigne détectée par l'IA sur la photo BL. Si le BL en contient, ajoute-les à la main ci-dessous.`
+              : `Aucune photo BL jointe. Joins-en une pour détecter automatiquement les consignes, ou ajoute-les manuellement ci-dessous.`)}
       </p>
       <div class="table-wrap">
         <table style="width:100%">
           <thead><tr><th></th><th>Contenant</th><th>Type</th><th>Qté</th><th>P.U. (€)</th><th>Total</th></tr></thead>
-          <tbody>
+          <tbody id="dc-consignes-tbody">
             ${__dcConsignes.map((cc, i) => `
               <tr>
                 <td style="text-align:center"><input type="checkbox" id="dc-dep-keep-${i}" checked/></td>
@@ -7370,6 +7376,9 @@ async function openManagerValidationForm(cid) {
           </tbody>
         </table>
       </div>
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-outline btn-sm" onclick="addConsigneRow()">+ Ajouter une consigne manquante</button>
+      </div>
     </div>` : ""}
     <div class="dc-count-footer" style="gap:10px">
       ${c.status !== "validated" ? `<button class="btn btn-danger btn-sm" onclick="rejectDeliveryCheck()">↩️ Rejeter (faire recompter)</button>` : ""}
@@ -7378,6 +7387,24 @@ async function openManagerValidationForm(cid) {
     </div>
   </div>`;
   _renderManagerValidationRows();
+}
+
+function addConsigneRow() {
+  const tbody = document.getElementById("dc-consignes-tbody");
+  if (!tbody) return;
+  const i = __dcConsigneRowCount++;
+  __dcConsignes[i] = { is_return: false, container_label: "", quantity: 1, unit_amount: 0, manual: true };
+  const tr = document.createElement("tr");
+  tr.innerHTML = `
+    <td style="text-align:center"><input type="checkbox" id="dc-dep-keep-${i}" checked/></td>
+    <td><input type="text" id="dc-dep-label-${i}" placeholder="ex: Bouteille CO2 10kg" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:3px 6px"/></td>
+    <td><span style="color:#991B1B;font-weight:700">🛢 Consigne</span></td>
+    <td><input type="number" id="dc-dep-qty-${i}" min="1" step="1" value="1" style="width:60px;border:1px solid var(--border);border-radius:4px;padding:3px 6px"/></td>
+    <td><input type="number" id="dc-dep-pu-${i}" min="0" step="0.01" value="0" style="width:80px;border:1px solid var(--border);border-radius:4px;padding:3px 6px"/></td>
+    <td style="font-weight:700;color:var(--text-muted)">€—</td>
+  `;
+  tbody.appendChild(tr);
+  document.getElementById(`dc-dep-label-${i}`)?.focus();
 }
 
 function _renderManagerValidationRows() {
@@ -7777,20 +7804,22 @@ async function validateDeliveryCheck(partial = false) {
         })),
       }),
     });
-    // Collecte des consignes confirmées (cases cochées dans le bloc Consignes)
+    // Collecte des consignes confirmées (cases cochées : LLM-détectées + ajoutées à la main)
     const consignes = [];
-    const block = document.getElementById("dc-consignes-block");
-    if (block) {
-      const count = parseInt(block.dataset.count || "0", 10);
-      for (let i = 0; i < count; i++) {
+    if (document.getElementById("dc-consignes-block")) {
+      for (let i = 0; i < __dcConsigneRowCount; i++) {
         const keep = document.getElementById(`dc-dep-keep-${i}`)?.checked;
         if (!keep) continue;
         const orig = (__dcConsignes || [])[i] || {};
+        const label = (document.getElementById(`dc-dep-label-${i}`)?.value || orig.container_label || "").trim();
+        const qty   = parseInt(document.getElementById(`dc-dep-qty-${i}`)?.value || "0", 10) || 0;
+        const amt   = parseFloat(document.getElementById(`dc-dep-pu-${i}`)?.value || "0") || 0;
+        if (!label || qty <= 0 || amt <= 0) continue;  // ignore lignes incomplètes (ex: ajoutée puis abandonnée)
         consignes.push({
-          container_label: document.getElementById(`dc-dep-label-${i}`)?.value || orig.container_label || "",
-          quantity:        parseInt(document.getElementById(`dc-dep-qty-${i}`)?.value || "0", 10) || 0,
-          unit_amount:     parseFloat(document.getElementById(`dc-dep-pu-${i}`)?.value || "0") || 0,
-          is_return:       !!orig.is_return,
+          container_label: label,
+          quantity: qty,
+          unit_amount: amt,
+          is_return: !!orig.is_return,
         });
       }
     }
