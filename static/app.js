@@ -3905,20 +3905,20 @@ function _buildOrdersListHTML(orders, suppliers, serviceAlerts = []) {
       : `<span class="ord-email-ok">✉ ${s.email}</span>`;
     const hasEmail = !!s.email;
     const orderBtn = hasEmail
-      ? `<button class="btn btn-primary ord-new-btn" onclick="openOrderForm(${s.id}, '${s.name.replace(/'/g,"\\'")}')">
+      ? `<button class="btn btn-primary ord-new-btn" onclick="openOrderForm(${s.id})">
            + Commander
          </button>`
       : `<button class="btn ord-new-btn"
                  style="background:#FEF3E2;color:#6B3A06;border:1px solid #F5C07A"
                  title="Ajoutez un email au fournisseur pour pouvoir commander"
-                 onclick="ordPromptEmail(${s.id}, '${s.name.replace(/'/g,"\\'")}')">
+                 onclick="ordPromptEmail(${s.id})">
            ✉️ Ajouter un email pour commander
          </button>`;
     return `
     <div class="ord-supplier-card">
       <div class="ord-supplier-header">
         <div>
-          <div class="ord-supplier-name">${s.name}</div>
+          <div class="ord-supplier-name">${esc(s.name)}</div>
           <div class="ord-supplier-meta">${emailWarn}</div>
         </div>
         ${orderBtn}
@@ -3931,9 +3931,9 @@ function _buildOrdersListHTML(orders, suppliers, serviceAlerts = []) {
     ? `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text-muted)">Aucune commande pour l'instant</td></tr>`
     : orders.map(o => `
     <tr class="ord-row" onclick="openOrderDetail(${o.id})">
-      <td><span class="ord-ref">${o.reference}</span></td>
-      <td>${o.supplier_name}</td>
-      <td>${o.created_at}</td>
+      <td><span class="ord-ref">${esc(o.reference)}</span></td>
+      <td>${esc(o.supplier_name)}</td>
+      <td>${esc(o.created_at)}</td>
       <td><span class="ord-badge ${statusClass[o.status]}">${statusIcon[o.status]} ${statusLabel[o.status]}</span></td>
       <td style="text-align:right">${o.total_ht > 0 ? `€${o.total_ht.toFixed(2)}` : "—"}</td>
       <td style="text-align:right">${o.items_count} ligne${o.items_count > 1 ? "s" : ""}</td>
@@ -4011,6 +4011,12 @@ async function ordAckAlert(alertId) {
 }
 
 function ordPromptEmail(supplierId, supplierName) {
+  // Si le nom n'est pas fourni (appel depuis un onclick inline qui ne passe que l'ID
+  // pour éviter l'injection HTML), on le récupère depuis allSuppliers.
+  if (!supplierName) {
+    const s = (allSuppliers || []).find(x => x.id === supplierId);
+    supplierName = s ? s.name : "fournisseur";
+  }
   openModal(`
     <h3 style="margin-bottom:8px">✉️ Email manquant pour ${esc(supplierName)}</h3>
     <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">
@@ -4063,6 +4069,12 @@ async function ordCreateFromAlert(alertId, productId, supplierName) {
 }
 
 async function openOrderForm(supplierId, suppName) {
+  // Si le nom n'est pas fourni (appel depuis onclick inline ID-only pour éviter
+  // l'injection HTML), on le récupère depuis allSuppliers.
+  if (!suppName) {
+    const s = (allSuppliers || []).find(x => x.id === supplierId);
+    suppName = s ? s.name : "";
+  }
   _orderFormSupplier = { id: supplierId, name: suppName };
   _orderEditId = null;
 
@@ -4116,8 +4128,8 @@ function _renderOrderForm(el, existingNotes) {
     return `
     <tr class="ord-form-row ${hasQty ? 'ord-row-active' : ''}" id="ord-row-${i}">
       <td>
-        <div class="ord-prod-name">${stockIcon} ${p.product_name}</div>
-        <div class="ord-prod-cat">${p.category}</div>
+        <div class="ord-prod-name">${stockIcon} ${esc(p.product_name)}</div>
+        <div class="ord-prod-cat">${esc(p.category)}</div>
         ${altBadge}
       </td>
       <td class="ord-stock-cell ${p.stock_status === 'rupture' ? 'ord-stock-rupture' : p.stock_status === 'low' ? 'ord-stock-low' : ''}">
@@ -4438,17 +4450,17 @@ async function previewAndSendOrder() {
   openModal(`
     <div class="kpi-modal-header kpi-blue" style="display:flex;justify-content:space-between;align-items:center">
       <span>📧 Aperçu de la commande</span>
-      <span style="font-size:13px;font-weight:500">${order.reference}</span>
+      <span style="font-size:13px;font-weight:500">${esc(order.reference)}</span>
     </div>
     <div style="margin:14px 0 6px;font-size:13px">
       <strong>Destinataire :</strong>
-      <span style="${!order.supplier_email ? 'color:#DC2626' : 'color:#15803D'}">${emailAddr}</span>
+      <span style="${!order.supplier_email ? 'color:#DC2626' : 'color:#15803D'}">${esc(emailAddr)}</span>
     </div>
     ${!order.supplier_email ? `<div class="kpi-alert-bar">⚠️ Ajoutez l'email du fournisseur dans l'onglet Fournisseurs avant d'envoyer.</div>` : ''}
     <div class="ord-email-preview">
       <div class="ord-email-header">Marina di Lava — Bon de Commande</div>
-      <p><strong>Réf :</strong> ${order.reference} &nbsp;|&nbsp; <strong>Fournisseur :</strong> ${order.supplier_name}</p>
-      ${order.notes ? `<p style="font-style:italic">${order.notes}</p>` : ''}
+      <p><strong>Réf :</strong> ${esc(order.reference)} &nbsp;|&nbsp; <strong>Fournisseur :</strong> ${esc(order.supplier_name)}</p>
+      ${order.notes ? `<p style="font-style:italic">${esc(order.notes)}</p>` : ''}
       <table style="width:100%;border-collapse:collapse;font-size:13px;margin-top:12px">
         <thead><tr style="background:#f9fafb">
           <th style="padding:6px 10px;text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#6b7280;border-bottom:2px solid #e5e7eb">Produit</th>
@@ -4551,11 +4563,11 @@ async function openOrderDetail(orderId) {
     </div>
 
     <div class="ord-detail-meta">
-      <div class="ord-meta-item"><span>Fournisseur</span><strong>${order.supplier_name}</strong></div>
-      <div class="ord-meta-item"><span>Créée le</span><strong>${order.created_at}</strong></div>
-      ${order.sent_at ? `<div class="ord-meta-item"><span>Envoyée le</span><strong>${order.sent_at}</strong></div>` : ''}
-      ${order.received_at ? `<div class="ord-meta-item"><span>Reçue le</span><strong>${order.received_at}</strong></div>` : ''}
-      ${order.notes ? `<div class="ord-meta-item" style="grid-column:1/-1"><span>Notes</span><strong>${order.notes}</strong></div>` : ''}
+      <div class="ord-meta-item"><span>Fournisseur</span><strong>${esc(order.supplier_name)}</strong></div>
+      <div class="ord-meta-item"><span>Créée le</span><strong>${esc(order.created_at)}</strong></div>
+      ${order.sent_at ? `<div class="ord-meta-item"><span>Envoyée le</span><strong>${esc(order.sent_at)}</strong></div>` : ''}
+      ${order.received_at ? `<div class="ord-meta-item"><span>Reçue le</span><strong>${esc(order.received_at)}</strong></div>` : ''}
+      ${order.notes ? `<div class="ord-meta-item" style="grid-column:1/-1"><span>Notes</span><strong>${esc(order.notes)}</strong></div>` : ''}
     </div>
 
     <div class="table-wrap" style="margin-top:16px">
@@ -4993,11 +5005,11 @@ function renderEventList(events) {
     return `<div class="ev-item" id="ev-item-${ev.id}">
       <div class="ev-item-icon">${icon}</div>
       <div class="ev-item-info">
-        <div class="ev-item-name">${ev.name}</div>
+        <div class="ev-item-name">${esc(ev.name)}</div>
         <div class="ev-item-meta">
-          <span class="ev-badge">${ev.event_type}</span>
+          <span class="ev-badge">${esc(ev.event_type)}</span>
           <span class="ev-item-date">📅 ${formatEventRange(ev)}</span>
-          ${ev.notes ? `<span class="ev-item-notes">· ${ev.notes}</span>` : ""}
+          ${ev.notes ? `<span class="ev-item-notes">· ${esc(ev.notes)}</span>` : ""}
         </div>
         ${reqBlock}
       </div>
@@ -5914,12 +5926,12 @@ function renderShrinkageTable(summary) {
     const valClass = r.value_eur > 50 ? "sh-val-high" : r.value_eur > 20 ? "sh-val-mid" : "sh-val-low";
     const unexplClass = r.unexplained > 0 ? "sh-unex-bad" : "sh-unex-ok";
     return `<tr>
-      <td data-label="Produit"><strong>${r.product_name}</strong><br><small class="sh-cat">${r.category}</small></td>
-      <td class="sh-num" data-label="Écart inv.">${r.inventory_loss > 0 ? `<span class="sh-inv-loss">−${r.inventory_loss.toFixed(1)} ${r.unit}</span>` : "<span class='sh-zero'>—</span>"}</td>
-      <td class="sh-num" data-label="Pertes décl.">${r.declared_losses > 0 ? `<span class="sh-decl">${r.declared_losses.toFixed(1)} ${r.unit}</span>` : "<span class='sh-zero'>—</span>"}</td>
-      <td class="sh-num ${unexplClass}" data-label="Pertes non expliquées">${r.unexplained > 0 ? `<strong>${r.unexplained.toFixed(1)} ${r.unit}</strong>` : "✅ 0"}</td>
+      <td data-label="Produit"><strong>${esc(r.product_name)}</strong><br><small class="sh-cat">${esc(r.category)}</small></td>
+      <td class="sh-num" data-label="Écart inv.">${r.inventory_loss > 0 ? `<span class="sh-inv-loss">−${r.inventory_loss.toFixed(1)} ${esc(r.unit)}</span>` : "<span class='sh-zero'>—</span>"}</td>
+      <td class="sh-num" data-label="Pertes décl.">${r.declared_losses > 0 ? `<span class="sh-decl">${r.declared_losses.toFixed(1)} ${esc(r.unit)}</span>` : "<span class='sh-zero'>—</span>"}</td>
+      <td class="sh-num ${unexplClass}" data-label="Pertes non expliquées">${r.unexplained > 0 ? `<strong>${r.unexplained.toFixed(1)} ${esc(r.unit)}</strong>` : "✅ 0"}</td>
       <td class="sh-num ${valClass}" data-label="Valeur perdue">${r.value_eur > 0 ? fmtEur(r.value_eur) : "—"}</td>
-      <td class="sh-num sh-stock-col" data-label="Stock actuel">${r.stock_actuel} ${r.unit}</td>
+      <td class="sh-num sh-stock-col" data-label="Stock actuel">${r.stock_actuel} ${esc(r.unit)}</td>
     </tr>`;
   }).join("");
 
@@ -5984,7 +5996,7 @@ function renderLossesList(losses, products) {
   if (!el) return;
 
   const productList = (products || []).filter(p => !p.unit || !p.unit.includes("Carton"));
-  const opts = productList.map(p => `<option value="${p.id}">${p.name} (${p.category})</option>`).join("");
+  const opts = productList.map(p => `<option value="${p.id}">${esc(p.name)} (${esc(p.category)})</option>`).join("");
   window._shrinkageProductOpts = opts;
 
   if (!losses.length) {
@@ -5999,12 +6011,12 @@ function renderLossesList(losses, products) {
     return `<div class="sh-loss-row">
       <span class="sh-loss-icon">${icon}</span>
       <div class="sh-loss-info">
-        <div class="sh-loss-name">${l.product_name} <span class="sh-loss-qty">−${l.quantity} ${l.unit}</span>${valStr}</div>
+        <div class="sh-loss-name">${esc(l.product_name)} <span class="sh-loss-qty">−${l.quantity} ${esc(l.unit)}</span>${valStr}</div>
         <div class="sh-loss-meta">
-          <span class="sh-loss-badge sh-reason-${l.reason.replace(/\s+/g,"-").toLowerCase()}">${l.reason}</span>
-          <span class="sh-loss-date">${l.date}</span>
-          ${l.staff_name ? `<span class="sh-loss-staff">👤 ${l.staff_name}</span>` : ""}
-          ${l.notes ? `<span class="sh-loss-notes">· ${l.notes}</span>` : ""}
+          <span class="sh-loss-badge sh-reason-${l.reason.replace(/\s+/g,"-").toLowerCase()}">${esc(l.reason)}</span>
+          <span class="sh-loss-date">${esc(l.date)}</span>
+          ${l.staff_name ? `<span class="sh-loss-staff">👤 ${esc(l.staff_name)}</span>` : ""}
+          ${l.notes ? `<span class="sh-loss-notes">· ${esc(l.notes)}</span>` : ""}
         </div>
       </div>
       <button class="sh-loss-del" onclick="deleteLoss(${l.id})" title="Supprimer">🗑</button>
