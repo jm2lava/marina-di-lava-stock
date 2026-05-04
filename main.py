@@ -1054,20 +1054,23 @@ class BackupSettingsIn(BaseModel):
 
 
 @app.get("/api/backup-settings")
-def get_backup_settings(db: Session = Depends(get_db)):
+def get_backup_settings(request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     return {"emails": _get_setting(db, "backup_emails", "")}
 
 
 @app.post("/api/backup-settings")
-def set_backup_settings(body: BackupSettingsIn, db: Session = Depends(get_db)):
+def set_backup_settings(body: BackupSettingsIn, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     _set_setting(db, "backup_emails", (body.emails or "").strip())
     db.commit()
     return {"ok": True}
 
 
 @app.post("/api/backup/run")
-def run_backup_now(db: Session = Depends(get_db)):
+def run_backup_now(request: Request, db: Session = Depends(get_db)):
     """Lance un backup + envoi email (manuel)."""
+    _require_manager_session(request)
     recipients_raw = _get_setting(db, "backup_emails", "").strip()
     recipients = [e.strip() for e in recipients_raw.split(",") if e.strip()]
     if not recipients:
@@ -1089,8 +1092,9 @@ def run_backup_now(db: Session = Depends(get_db)):
 
 
 @app.get("/api/backup/download")
-def download_backup():
+def download_backup(request: Request):
     """Télécharge directement le ZIP de backup (sans email)."""
+    _require_manager_session(request)
     from fastapi.responses import Response
     try:
         data, filename = _build_backup_zip()
@@ -1796,7 +1800,8 @@ def update_supplier(sid: int, body: SupplierIn, db: Session = Depends(get_db)):
 
 @app.delete("/api/fournisseurs/{sid}")
 @app.delete("/api/suppliers/{sid}")
-def delete_supplier(sid: int, db: Session = Depends(get_db)):
+def delete_supplier(sid: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     s = db.query(Supplier).get(sid)
     if not s:
         raise HTTPException(404)
@@ -2065,7 +2070,8 @@ def update_order(order_id: int, body: OrderIn, db: Session = Depends(get_db)):
 
 
 @app.delete("/api/orders/{order_id}")
-def delete_order(order_id: int, db: Session = Depends(get_db)):
+def delete_order(order_id: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     o = db.query(SupplierOrder).get(order_id)
     if not o:
         raise HTTPException(404)
@@ -2784,7 +2790,8 @@ def add_delivery_check_item(cid: int, body: AddDcItemIn, db: Session = Depends(g
 
 
 @app.delete("/api/delivery-checks/{cid}/items/{iid}")
-def delete_delivery_check_item(cid: int, iid: int, db: Session = Depends(get_db)):
+def delete_delivery_check_item(cid: int, iid: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     c = db.query(DeliveryCheck).get(cid)
     if not c or c.status == "validated":
         raise HTTPException(400, "Impossible de modifier.")
@@ -2894,7 +2901,8 @@ def create_supplier_alias(body: SupplierAliasIn, db: Session = Depends(get_db)):
 
 
 @app.delete("/api/supplier-aliases/{aid}")
-def delete_supplier_alias(aid: int, db: Session = Depends(get_db)):
+def delete_supplier_alias(aid: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     a = db.query(SupplierProductAlias).get(aid)
     if not a:
         raise HTTPException(404)
@@ -3064,7 +3072,8 @@ def record_deposit_return(did: int, body: DepositReturnIn, db: Session = Depends
 
 
 @app.delete("/api/deposits/{did}")
-def delete_deposit(did: int, db: Session = Depends(get_db)):
+def delete_deposit(did: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     d = db.query(Deposit).get(did)
     if not d:
         raise HTTPException(404)
@@ -3105,7 +3114,8 @@ def get_deposit_return_photo(did: int, db: Session = Depends(get_db)):
 
 
 @app.delete("/api/deposits/{did}/return-photo")
-def delete_deposit_return_photo(did: int, db: Session = Depends(get_db)):
+def delete_deposit_return_photo(did: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     d = db.query(Deposit).get(did)
     if not d:
         raise HTTPException(404)
@@ -3180,7 +3190,8 @@ def get_bl_photo(cid: int, db: Session = Depends(get_db)):
 
 
 @app.delete("/api/delivery-checks/{cid}/photo")
-def delete_bl_photo(cid: int, db: Session = Depends(get_db)):
+def delete_bl_photo(cid: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     c = db.query(DeliveryCheck).get(cid)
     if not c:
         raise HTTPException(404)
@@ -3192,12 +3203,13 @@ def delete_bl_photo(cid: int, db: Session = Depends(get_db)):
 
 
 @app.delete("/api/delivery-checks/{cid}")
-def delete_delivery_check(cid: int, rollback_stock: bool = False, db: Session = Depends(get_db)):
+def delete_delivery_check(cid: int, request: Request, rollback_stock: bool = False, db: Session = Depends(get_db)):
     """
     Supprime un contrôle de livraison.
     - pending/counted/partial : suppression directe.
     - validated : nécessite rollback_stock=true (décrémente le stock appliqué).
     """
+    _require_manager_session(request)
     c = db.query(DeliveryCheck).get(cid)
     if not c:
         raise HTTPException(404)
@@ -3295,7 +3307,8 @@ def update_product(pid: int, body: ProductIn, db: Session = Depends(get_db)):
 
 @app.delete("/api/produits/{pid}")
 @app.delete("/api/products/{pid}")
-def delete_product(pid: int, db: Session = Depends(get_db)):
+def delete_product(pid: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     p = db.query(Product).get(pid)
     if not p:
         raise HTTPException(404)
@@ -3441,7 +3454,8 @@ def update_cocktail(cid: int, body: CocktailIn, db: Session = Depends(get_db)):
 
 @app.delete("/api/recettes/{cid}")
 @app.delete("/api/cocktails/{cid}")
-def delete_cocktail(cid: int, db: Session = Depends(get_db)):
+def delete_cocktail(cid: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     c = db.query(Cocktail).get(cid)
     if not c:
         raise HTTPException(404)
@@ -3747,19 +3761,32 @@ def list_service_alerts(status: str = "open", db: Session = Depends(get_db)):
     return result
 
 
+class ServiceAlertPatchIn(BaseModel):
+    target_status: Optional[str] = None  # si fourni : force l'état (acknowledged / ordered / resolved)
+
+
 @app.patch("/api/service-alerts/{alert_id}")
-def update_service_alert(alert_id: int, db: Session = Depends(get_db)):
-    """Direction acknowledge/résout une alerte."""
+def update_service_alert(alert_id: int, body: ServiceAlertPatchIn = None, db: Session = Depends(get_db)):
+    """Direction acknowledge/résout une alerte.
+    - Sans body : avance d'un état (open → acknowledged → ordered → resolved).
+    - Avec body.target_status : force directement l'état (utile pour saCommanderGroup
+      qui passe de open à ordered sans casser une alerte déjà acknowledged)."""
     a = db.query(ServiceAlert).get(alert_id)
     if not a:
         raise HTTPException(404, detail="Alerte introuvable")
-    if a.status == "open":
-        a.status = "acknowledged"
-    elif a.status == "acknowledged":
-        a.status = "ordered"
-    elif a.status == "ordered":
-        a.status = "resolved"
-        a.resolved_at = datetime.utcnow()
+    target = (body.target_status or "").strip() if body else ""
+    if target in ("acknowledged", "ordered", "resolved"):
+        a.status = target
+        if target == "resolved" and not a.resolved_at:
+            a.resolved_at = datetime.utcnow()
+    else:
+        if a.status == "open":
+            a.status = "acknowledged"
+        elif a.status == "acknowledged":
+            a.status = "ordered"
+        elif a.status == "ordered":
+            a.status = "resolved"
+            a.resolved_at = datetime.utcnow()
     db.commit()
     return {"ok": True, "status": a.status}
 
@@ -3885,7 +3912,8 @@ def update_order_template(tid: int, body: OrderTemplateIn, db: Session = Depends
 
 
 @app.delete("/api/order-templates/{tid}")
-def delete_order_template(tid: int, db: Session = Depends(get_db)):
+def delete_order_template(tid: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     t = db.query(OrderTemplate).get(tid)
     if not t:
         raise HTTPException(404)
@@ -4433,7 +4461,8 @@ def update_mapping(mid: int, body: MappingIn, db: Session = Depends(get_db)):
 
 @app.delete("/api/cashpad_mapping/{mid}")
 @app.delete("/api/cashpad-mapping/{mid}")
-def delete_mapping(mid: int, db: Session = Depends(get_db)):
+def delete_mapping(mid: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     m = db.query(CashpadMapping).get(mid)
     if not m:
         raise HTTPException(404)
@@ -5960,7 +5989,8 @@ def recent_imports(days: int = 7, db: Session = Depends(get_db)):
 
 
 @app.delete("/api/imports/{import_id}/lines/{product_id}")
-def delete_import_line(import_id: int, product_id: int, db: Session = Depends(get_db)):
+def delete_import_line(import_id: int, product_id: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     imp = db.query(ImportLog).get(import_id)
     if not imp or imp.import_type != "delivery":
         raise HTTPException(404, "Import introuvable")
@@ -6099,8 +6129,9 @@ def _verify_admin_pin(pin: str):
 
 
 @app.post("/api/admin/reset-stocks")
-def admin_reset_stocks(body: AdminActionIn, db: Session = Depends(get_db)):
-    """Remet tous les stocks à 0 — nécessite le PIN gérant."""
+def admin_reset_stocks(body: AdminActionIn, request: Request, db: Session = Depends(get_db)):
+    """Remet tous les stocks à 0 — nécessite session manager + PIN gérant."""
+    _require_manager_session(request)
     _verify_admin_pin(body.pin)
     count = db.query(Product).count()
     db.query(Product).update({"stock": 0})
@@ -6116,13 +6147,14 @@ class AdminClearImportsIn(BaseModel):
 
 
 @app.delete("/api/admin/clear-imports")
-def admin_clear_imports(body: AdminClearImportsIn, db: Session = Depends(get_db)):
+def admin_clear_imports(body: AdminClearImportsIn, request: Request, db: Session = Depends(get_db)):
     """
     Supprime tous les contrôles de livraison + l'historique des imports.
     - Par défaut : supprime les pending_count / counted / partial (aucun impact stock).
     - include_validated=True : supprime aussi les validés, en décrémentant le stock.
-    Requiert le PIN gérant.
+    Requiert session manager + PIN gérant.
     """
+    _require_manager_session(request)
     _verify_admin_pin(body.pin)
 
     # Rollback stock pour les validés si demandé
@@ -6356,7 +6388,7 @@ class SeasonResetIn(BaseModel):
 
 
 @app.post("/api/admin/reset-season")
-def admin_reset_season(body: SeasonResetIn, db: Session = Depends(get_db)):
+def admin_reset_season(body: SeasonResetIn, request: Request, db: Session = Depends(get_db)):
     """
     RÉINITIALISATION SAISON — purge les données de rodage.
     Supprime : imports Cashpad (StockHistory + ImportLog), mouvements manuels,
@@ -6364,7 +6396,9 @@ def admin_reset_season(body: SeasonResetIn, db: Session = Depends(get_db)):
     Remet les stocks à 0.
     Conserve : produits, cocktails, fournisseurs, mappings Cashpad, événements,
     objectif saison, commandes fournisseurs.
+    Requiert session manager + PIN gérant.
     """
+    _require_manager_session(request)
     _verify_admin_pin(body.pin)
     if (body.confirmation or "").strip() != "RESET":
         raise HTTPException(400, "Confirmation invalide — tapez RESET en majuscules.")
@@ -7287,7 +7321,8 @@ def update_event(eid: int, body: EventIn, db: Session = Depends(get_db)):
 
 
 @app.delete("/api/events/{eid}")
-def delete_event(eid: int, db: Session = Depends(get_db)):
+def delete_event(eid: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     ev = db.query(Event).get(eid)
     if not ev:
         raise HTTPException(404)
@@ -7662,7 +7697,8 @@ def create_loss(body: ManualLossIn, db: Session = Depends(get_db)):
 
 
 @app.delete("/api/losses/{lid}")
-def delete_loss(lid: int, db: Session = Depends(get_db)):
+def delete_loss(lid: int, request: Request, db: Session = Depends(get_db)):
+    _require_manager_session(request)
     loss = db.query(ManualLoss).get(lid)
     if not loss:
         raise HTTPException(404)
