@@ -252,6 +252,7 @@ class DeliveryCheck(Base):
     bl_reference = Column(String, default="")     # n° BL papier
     bl_photo = Column(Text, default="")            # base64 du BL photographié
     bl_photo_type = Column(String, default="")     # mime type (image/jpeg, image/png, application/pdf)
+    detected_consignes = Column(Text, default="")  # JSON list extracted from bl_photo via LLM
     notes = Column(Text, default="")
     skipped_count = Column(Boolean, default=False)  # validé depuis BL seul, sans comptage serveur
     created_at = Column(DateTime, default=datetime.utcnow)
